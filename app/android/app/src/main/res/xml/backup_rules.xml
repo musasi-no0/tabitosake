@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 以前のバックアップ対象（Android 12 以降は data_extraction_rules.xml）。
+     記録の DB（drift_flutter の既定の置き場所 app_flutter/）だけを対象にする。
+     書き出した地図ファイル（files/）はアセットから作り直せるので含めない。 -->
+<full-backup-content>
+    <include domain="root" path="app_flutter/" />
+</full-backup-content>

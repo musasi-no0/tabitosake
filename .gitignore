@@ -1,0 +1,27 @@
+# PoC で使っていた個人の入力の置き場所（本番では使わない。誤って入れても管理しない）
+/input/
+# データ加工の中間・ダウンロード物
+/data/raw/
+/data/work/
+# Python
+.venv/
+__pycache__/
+# エディタ・OS
+.DS_Store
+.idea/
+.vscode/
+# Claude Code のローカル設定
+.claude/settings.local.json
+# 生成物（tools/ のスクリプトで再生成できる。個人の踏破記録も含むため管理しない）
+/data/build/
+# コンテナ内で作られるキャッシュ
+/.cache/
+# 手元だけのメモ（アプリに関係しない開発ノウハウなど。GitHub には上げない）
+/docs/dev-notes.md
+/docs/status.md
+# Claude Code への指示（GitHub には上げない）
+/CLAUDE.md
+# 仕様書（PoC）は手元だけ（GitHub には上げない）
+/docs/specification.md
+# 競合アプリの一覧は手元だけ（本アプリの独自性を保つための情報）
+/docs/competitors.md

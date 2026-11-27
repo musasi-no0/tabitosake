@@ -1,0 +1,18 @@
+# データ加工用イメージ
+#   ビルド: podman build -t appdev-data containers/data
+#   実行:   scripts/data.sh python <スクリプト>
+FROM docker.io/library/python:3.13-slim
+
+ENV PIP_ROOT_USER_ACTION=ignore \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# tippecanoe: GeoJSON からベクトルタイル（PMTiles）を作る
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tippecanoe \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install -r /tmp/requirements.txt
+
+WORKDIR /work

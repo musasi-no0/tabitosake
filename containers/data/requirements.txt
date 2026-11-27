@@ -1,0 +1,7 @@
+geopandas==1.2.0
+pyogrio
+shapely==2.2.0
+pandas
+pytest
+matplotlib
+networkx

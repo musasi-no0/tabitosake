@@ -1,0 +1,248 @@
+import 'dart:convert';
+
+import '../data/visit_status.dart';
+
+/// 地図のスタイル（MapLibre Style Spec の JSON）を組み立てる。
+///
+/// 層の構成（下から）:
+///   背景地図（地理院タイル・淡色）
+///   areas-base           … 全都市圏（未踏の色）。タップの当たり判定にも使う
+///   `areas-<status>`     … 踏破状況ごとの塗り。フィルタで対象の都市圏を切り替える
+///   municipalities-line  … 市町村界（拡大時のみ）
+///   areas-line           … 都市圏の境界
+///   rail-selection       … 選んだ路線・区間の強調（線の下に太く敷く）
+///   rail-*               … 鉄道（未乗・乗車済み・廃線）
+///   stations             … 駅（拡大時のみ）
+class MapStyle {
+  static const areaStatusLayerPrefix = 'areas-';
+  static const areaHitLayer = 'areas-base';
+  static const railRiddenLayer = 'rail-ridden';
+  static const railRiddenColor = '#D62728';
+  static const railSelectionLayer = 'rail-selection';
+
+  /// 背景地図。都市圏モードは [baseLayer]、鉄道モードは文字や境界が邪魔にならない [baseDimLayer]
+  static const baseLayer = 'gsi-pale';
+  static const baseDimLayer = 'gsi-pale-dim';
+
+  /// 鉄道モードでタップの当たり判定に使う層
+  static const railHitLayers = [
+    'rail-unridden',
+    'rail-closed',
+    railRiddenLayer,
+  ];
+
+  /// 現役線（N02 と、N02 にない連絡線を OpenStreetMap から補ったもの）。旧CSVの廃線以外
+  static const List<Object> activeFilter = [
+    '!=',
+    ['get', 'source'],
+    'closed',
+  ];
+
+  /// 現役線のうち乗車済みの区間のフィルタ
+  static List<Object> riddenFilter(Iterable<String> ids) => [
+    'all',
+    activeFilter,
+    inFilter('seg_id', ids),
+  ];
+
+  static String areaLayerId(VisitStatus s) => '$areaStatusLayerPrefix${s.key}';
+
+  /// [ids] に含まれる区間・都市圏だけを表示するフィルタ
+  static List<Object> inFilter(String property, Iterable<String> ids) => [
+    'in',
+    ['get', property],
+    ['literal', ids.toList()],
+  ];
+
+  static String build({
+    required String ueaPath,
+    required String railPath,
+    required Map<VisitStatus, List<String>> areasByStatus,
+    required Set<String> riddenSegments,
+  }) {
+    final style = {
+      'version': 8,
+      'name': 'tabitosake',
+      'sources': {
+        'gsi-pale': {
+          'type': 'raster',
+          'tiles': [
+            'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+          ],
+          'tileSize': 256,
+          'minzoom': 2,
+          'maxzoom': 18,
+          'attribution': '地理院タイル（国土地理院）',
+        },
+        'uea': {'type': 'vector', 'url': 'pmtiles://file://$ueaPath'},
+        'rail': {
+          'type': 'vector',
+          'url': 'pmtiles://file://$railPath',
+          'attribution': '鉄道: 国土数値情報（国土交通省）、© OpenStreetMap contributors',
+        },
+      },
+      'layers': [
+        {
+          'id': 'background',
+          'type': 'background',
+          'paint': {'background-color': '#F4F4F1'},
+        },
+        {
+          'id': baseLayer,
+          'type': 'raster',
+          'source': 'gsi-pale',
+          'paint': {'raster-opacity': 0.85},
+        },
+        {
+          'id': baseDimLayer,
+          'type': 'raster',
+          'source': 'gsi-pale',
+          'layout': {'visibility': 'none'},
+          'paint': {'raster-opacity': 0.3, 'raster-saturation': -1},
+        },
+        {
+          'id': areaHitLayer,
+          'type': 'fill',
+          'source': 'uea',
+          'source-layer': 'areas',
+          'paint': {
+            'fill-color': cssColor(VisitStatus.unvisitedColor),
+            'fill-opacity': 0.35,
+          },
+        },
+        for (final s in VisitStatus.values)
+          {
+            'id': areaLayerId(s),
+            'type': 'fill',
+            'source': 'uea',
+            'source-layer': 'areas',
+            'filter': inFilter('area_id', areasByStatus[s] ?? const []),
+            'paint': {'fill-color': cssColor(s.color), 'fill-opacity': 0.6},
+          },
+        {
+          'id': 'municipalities-line',
+          'type': 'line',
+          'source': 'uea',
+          'source-layer': 'municipalities',
+          'minzoom': 8,
+          'paint': {'line-color': '#9E9E9E', 'line-width': 0.5},
+        },
+        {
+          'id': 'areas-line',
+          'type': 'line',
+          'source': 'uea',
+          'source-layer': 'areas',
+          'paint': {
+            'line-color': '#424242',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.4,
+              10,
+              1.5,
+            ],
+          },
+        },
+        {
+          'id': railSelectionLayer,
+          'type': 'line',
+          'source': 'rail',
+          'source-layer': 'segments',
+          'filter': inFilter('seg_id', const []),
+          'layout': {'line-cap': 'round'},
+          'paint': {
+            'line-color': '#FF9800',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              4,
+              12,
+              12,
+            ],
+            'line-opacity': 0.55,
+          },
+        },
+        {
+          'id': 'rail-unridden',
+          'type': 'line',
+          'source': 'rail',
+          'source-layer': 'segments',
+          'filter': activeFilter,
+          'paint': {
+            'line-color': '#1E88E5', // 背景の境界線（灰色）と紛れないよう青
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.5,
+              12,
+              2,
+            ],
+          },
+        },
+        {
+          'id': 'rail-closed',
+          'type': 'line',
+          'source': 'rail',
+          'source-layer': 'segments',
+          'filter': [
+            '==',
+            ['get', 'source'],
+            'closed',
+          ],
+          'paint': {
+            'line-color': '#7E57C2',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.8,
+              12,
+              2.5,
+            ],
+            'line-dasharray': [2, 1],
+          },
+        },
+        {
+          'id': railRiddenLayer,
+          'type': 'line',
+          'source': 'rail',
+          'source-layer': 'segments',
+          'filter': riddenFilter(riddenSegments),
+          'paint': {
+            'line-color': railRiddenColor,
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.8,
+              12,
+              3,
+            ],
+          },
+        },
+        {
+          'id': 'stations',
+          'type': 'circle',
+          'source': 'rail',
+          'source-layer': 'stations',
+          'minzoom': 11,
+          'paint': {
+            'circle-radius': 3,
+            'circle-color': '#FFFFFF',
+            'circle-stroke-color': '#424242',
+            'circle-stroke-width': 1,
+          },
+        },
+      ],
+    };
+    return jsonEncode(style);
+  }
+}

@@ -1,0 +1,300 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../data/areas.dart';
+import '../data/rail_graph.dart';
+import '../data/records.dart';
+import '../data/visit_status.dart';
+
+/// 統計（S-5-1 踏破率・段階別、S-5-2 都道府県別、乗りつぶし率）
+///
+/// 都市圏は「選んだレベル以上」の数で数える（例: 街歩き以上 = 街歩き・宿泊・居住）。
+/// 通過まで含めると数が大きくなりすぎるため、基準を選べるようにしている。
+class StatsScreen extends StatefulWidget {
+  const StatsScreen({
+    super.key,
+    required this.index,
+    required this.graph,
+    required this.store,
+  });
+
+  final AreaIndex index;
+  final RailGraph graph;
+  final RecordsStore store;
+
+  @override
+  State<StatsScreen> createState() => _StatsScreenState();
+}
+
+class _StatsScreenState extends State<StatsScreen> {
+  /// 数える基準のレベル（このレベル以上を数える）
+  VisitStatus _level = VisitStatus.walked;
+
+  static String _levelLabel(VisitStatus s) =>
+      s == VisitStatus.values.last ? s.label : '${s.label}以上';
+
+  static String _pct(num n, num d) =>
+      d == 0 ? '-' : '${(n * 100 / d).toStringAsFixed(1)}%';
+
+  static Widget _bar(double v, {Color? color, double height = 6}) =>
+      LinearProgressIndicator(
+        value: v.isNaN ? 0 : v.clamp(0, 1),
+        color: color,
+        minHeight: height,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final store = widget.store;
+    final areas = widget.index.areas;
+    VisitStatus? top(AreaInfo a) => store.area(a.id).top;
+    bool counted(AreaInfo a) => (top(a)?.index ?? -1) >= _level.index;
+    final n = areas.where(counted).length;
+    final visited = areas.where((a) => top(a) != null).length;
+    final byStatus = {
+      for (final s in VisitStatus.values)
+        s: areas.where((a) => top(a) == s).length,
+    };
+
+    // 都道府県別（中心都市の都道府県で1回だけ数える）
+    final prefRows = <(String, int, int)>[];
+    for (var i = 1; i <= 47; i++) {
+      final code = i.toString().padLeft(2, '0');
+      final inPref = areas.where((a) => a.pref == code).toList();
+      if (inPref.isEmpty) continue;
+      prefRows.add((code, inPref.where(counted).length, inPref.length));
+    }
+
+    Widget section(String title) => Padding(
+      padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
+      child: Text(title, style: t.titleLarge),
+    );
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('統計')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+        children: [
+          section('都市圏'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final s in VisitStatus.values)
+                ChoiceChip(
+                  label: Text(_levelLabel(s)),
+                  selected: s == _level,
+                  onSelected: (_) => setState(() => _level = s),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${_levelLabel(_level)}　$n / ${areas.length} 都市圏（${_pct(n, areas.length)}）',
+            style: t.headlineSmall,
+          ),
+          const SizedBox(height: 8),
+          _bar(n / areas.length, color: _level.color, height: 8),
+          const SizedBox(height: 8),
+          for (final metro in [true, false])
+            Builder(
+              builder: (_) {
+                final group = areas
+                    .where((a) => a.isMetropolitan == metro)
+                    .toList();
+                final m = group.where(counted).length;
+                return Text(
+                  '${metro ? '大都市雇用圏' : '小都市雇用圏'}: $m / ${group.length}（${_pct(m, group.length)}）',
+                );
+              },
+            ),
+          const SizedBox(height: 16),
+          Text('段階別の内訳（一番上の段階で数える）', style: t.titleSmall),
+          const SizedBox(height: 4),
+          for (final s in VisitStatus.values.reversed)
+            _CountRow(
+              color: s.color,
+              label: s.label,
+              count: byStatus[s]!,
+              total: areas.length,
+            ),
+          _CountRow(
+            color: VisitStatus.unvisitedColor,
+            label: VisitStatus.unvisitedLabel,
+            count: areas.length - visited,
+            total: areas.length,
+          ),
+          section('都道府県別（中心都市の所在地で集計）'),
+          Text('${_levelLabel(_level)}の都市圏の数', style: t.bodySmall),
+          const SizedBox(height: 8),
+          for (final (code, m, d) in prefRows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  SizedBox(width: 72, child: Text(prefectureName(code))),
+                  SizedBox(
+                    width: 96,
+                    child: Text('$m / $d 都市圏', textAlign: TextAlign.right),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: _bar(m / d, color: _level.color)),
+                ],
+              ),
+            ),
+          section('鉄道'),
+          _RailStats(graph: widget.graph, ridden: store.riddenSegments),
+        ],
+      ),
+    );
+  }
+}
+
+/// 鉄道の統計。事業者種別ごとの合計と、開くと路線ごとの乗車距離・比率
+class _RailStats extends StatelessWidget {
+  const _RailStats({required this.graph, required this.ridden});
+
+  final RailGraph graph;
+  final Set<String> ridden;
+
+  static String _km(double v) => v.toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final byType = <String, List<RailRoute>>{};
+    final closed = <RailRoute>[];
+    for (final r in graph.routes) {
+      (r.isClosed ? closed : byType.putIfAbsent(r.operatorType, () => [])).add(
+        r,
+      );
+    }
+    double done(Iterable<RailRoute> rs) =>
+        rs.fold(0, (a, r) => a + r.riddenKm(ridden));
+    double total(Iterable<RailRoute> rs) => rs.fold(0, (a, r) => a + r.km);
+    final active = byType.values.expand((e) => e);
+    final allDone = done(active), allTotal = total(active);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '乗車 ${allDone.toStringAsFixed(0)} / ${allTotal.toStringAsFixed(0)} km'
+          '（${_StatsScreenState._pct(allDone, allTotal)}）',
+          style: t.headlineSmall,
+        ),
+        const SizedBox(height: 8),
+        _StatsScreenState._bar(allDone / allTotal, height: 8),
+        const SizedBox(height: 8),
+        Text('事業者種別をタップすると路線ごとの内訳を表示します', style: t.bodySmall),
+        for (final type in RailRoute.operatorTypeOrder)
+          if (byType[type] case final routes?)
+            _routeGroup(context, type, routes),
+        if (closed.isNotEmpty) _routeGroup(context, '廃線', closed),
+      ],
+    );
+  }
+
+  Widget _routeGroup(BuildContext context, String title, List<RailRoute> rs) {
+    final t = Theme.of(context).textTheme;
+    final routes = [...rs]..sort((a, b) => a.compareTo(b));
+    final d = routes.fold<double>(0, (a, r) => a + r.riddenKm(ridden));
+    final tot = routes.fold<double>(0, (a, r) => a + r.km);
+    final complete = routes.where((r) => r.isComplete(ridden)).length;
+    final children = <Widget>[];
+    String? op;
+    for (final r in routes) {
+      if (r.operator != op) {
+        op = r.operator;
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+            child: Text(op, style: t.titleSmall),
+          ),
+        );
+      }
+      final rk = r.riddenKm(ridden);
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(r.line, overflow: TextOverflow.ellipsis),
+                  ),
+                  if (r.isComplete(ridden))
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Icon(Icons.check_circle, size: 16),
+                    ),
+                  Text(
+                    '${_km(rk)} / ${_km(r.km)} km'
+                    '（${_StatsScreenState._pct(rk, r.km)}）',
+                    style: t.bodySmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              _StatsScreenState._bar(r.km == 0 ? 0 : rk / r.km, height: 4),
+            ],
+          ),
+        ),
+      );
+    }
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      title: Text(title),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${_km(d)} / ${_km(tot)} km（${_StatsScreenState._pct(d, tot)}）'
+            '・完乗 $complete / ${routes.length} 路線',
+          ),
+          const SizedBox(height: 2),
+          _StatsScreenState._bar(tot == 0 ? 0 : d / tot),
+        ],
+      ),
+      children: children,
+    );
+  }
+}
+
+class _CountRow extends StatelessWidget {
+  const _CountRow({
+    required this.color,
+    required this.label,
+    required this.count,
+    required this.total,
+  });
+
+  final Color color;
+  final String label;
+  final int count;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(
+      children: [
+        Container(width: 14, height: 14, color: color),
+        const SizedBox(width: 8),
+        SizedBox(width: 64, child: Text(label)),
+        SizedBox(width: 48, child: Text('$count', textAlign: TextAlign.right)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: LinearProgressIndicator(
+            value: total == 0 ? 0 : count / total,
+            color: color,
+            minHeight: 10,
+          ),
+        ),
+      ],
+    ),
+  );
+}

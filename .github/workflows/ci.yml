@@ -1,0 +1,28 @@
+# PR と main への push で、静的解析とテストを行う
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      # 地図データ（app/assets/data/）は生成物で git 管理外。テストは使わないが、
+      # pubspec.yaml で宣言しているディレクトリがないとビルドが失敗するので空で作る
+      - run: mkdir -p assets/data
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test
+      - run: flutter analyze
+      - run: flutter test

@@ -1,0 +1,48 @@
+# アプリ開発用イメージ（Flutter・JDK 21・Android SDK）
+#   ビルド: podman build -t appdev-app containers/app
+#   実行:   scripts/app.sh <コマンド>   例: scripts/app.sh flutter doctor
+#
+# Flutter SDK・Android SDK・各種キャッシュは scripts/app.sh で名前付きボリュームに載せる。
+# ボリュームは初回にイメージの中身で初期化され、以後のダウンロード（Gradle や SDK の追加分）が残る。
+# Flutter や SDK を入れ直すときは、ボリュームを削除してから実行する（docs/dev-environment.md）。
+FROM docker.io/library/ubuntu:24.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      openjdk-21-jdk-headless ca-certificates curl git unzip xz-utils zip file \
+ && rm -rf /var/lib/apt/lists/*
+
+# ホストのユーザー（uid 1000）と同じ uid で動かす（podman --userns=keep-id）
+# ubuntu イメージには uid 1000 の ubuntu ユーザーがいるので、名前を dev に変える
+RUN usermod -l dev -d /home/dev -m ubuntu && groupmod -n dev ubuntu
+
+ENV ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    FLUTTER_HOME=/opt/flutter \
+    PUB_CACHE=/home/dev/.pub-cache \
+    JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+ENV PATH=$FLUTTER_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+
+RUN mkdir -p $ANDROID_HOME $FLUTTER_HOME && chown dev:dev $ANDROID_HOME $FLUTTER_HOME
+USER dev
+WORKDIR /home/dev
+
+# Android コマンドラインツール（起動用。中で最新版の cmdline-tools を入れ直す）
+ARG CMDLINE_TOOLS=commandlinetools-linux-11076708_latest.zip
+RUN curl -fsSL -o /tmp/clt.zip https://dl.google.com/android/repository/$CMDLINE_TOOLS \
+ && unzip -q /tmp/clt.zip -d /tmp/clt && rm /tmp/clt.zip \
+ && yes | /tmp/clt/cmdline-tools/bin/sdkmanager --sdk_root=$ANDROID_HOME --licenses >/dev/null \
+ && /tmp/clt/cmdline-tools/bin/sdkmanager --sdk_root=$ANDROID_HOME \
+      "cmdline-tools;latest" "platform-tools" \
+ && rm -rf /tmp/clt
+
+# Flutter（stable チャンネル）
+RUN git clone --depth 1 -b stable https://github.com/flutter/flutter.git $FLUTTER_HOME \
+ && flutter config --no-analytics --no-cli-animations \
+ && dart --disable-analytics \
+ && flutter precache --android \
+ && yes | flutter doctor --android-licenses >/dev/null \
+ && flutter --version
+
+WORKDIR /work
