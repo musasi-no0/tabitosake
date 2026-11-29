@@ -56,7 +56,7 @@ podman build -t appdev-data containers/data
    - **版の履歴:** 区間データの版を `data/history/rail_versions.json`（git 管理）に古い順にためて、`rail_graph.json` の `versions` に入れる。消えた区間には、なくなった版を `retired_in` として記録する（記録を始める前に消えた区間は、記録を始めた版 `6b397e8ab48f`）。アプリはバックアップを読み込むとき、書き出したときの版がこの履歴にあれば、今の区間にも引き継ぎ表にもない区間IDを壊れたIDとして除く
    - そのため、**アプリを配ったあとに作り直すときは、前回の `data/build/rail_segments.geojson` を消さずに実行する**
    - N02-24 で事業者名と路線名が入れ替わっている2路線を補正する
-   - N02 にない廃線（BRT 転換区間を含む）は `data/supplement/rail_closed.geojson`（git 管理）から、出典 `closed` の区間として加える。区間IDはファイルに書いたものを使う（PoC で旧記録の線から取り出した8区間。わかる範囲で加えていく）
+   - N02 にない廃線（BRT 転換区間を含む）は `data/supplement/rail_closed.geojson`（git 管理）から、出典 `closed` の区間として加える。区間IDはファイルに書いたものを使う（PoC で旧記録の線から取り出した8区間と、OSM から作ったふるさと銀河線。わかる範囲で加えていく）
    - 結果は `data/build/rail_report.md`
 4b. N02 にない連絡線を OpenStreetMap から補う（湘南新宿ラインが通る大崎支線、駒込付近から東北貨物線への山手貨物線の連絡線）
    ```bash
@@ -68,6 +68,18 @@ podman build -t appdev-data containers/data
    ```
    - OSM の線のうち N02 の線から 25m 以上離れている部分を取り出し、`data/supplement/rail_osm.geojson`（git 管理）に書き出す。4 の `build_rail.py` が出典 `osm` の区間として加える
    - 補う線は `tools/build_osm_supplement.py` の `TARGETS` に書く。OSM のデータは ODbL なので、地図に「© OpenStreetMap contributors」を表示する
+4c. N02 にも旧記録にもない廃線の形を、OpenStreetMap の廃線跡から作る（今はちほく高原鉄道 ふるさと銀河線 池田～北見）
+   ```bash
+   mkdir -p data/raw/osm/chihoku
+   curl -sS -A "data-pipeline-script/1.0" -o data/raw/osm/chihoku/ways.json --data-urlencode \
+     'data=[out:json][timeout:60];(way["railway"]["name"~"銀河|池北"](42.8,143.3,43.9,144.0););out tags geom;' \
+     https://overpass-api.de/api/interpreter
+   scripts/data.sh python -I tools/build_closed_osm.py
+   ```
+   - 廃線跡は駅の構内などで途切れているので、起点の駅に近い端から近い端を順にたどって1本につなぐ（1.5km より離れた切れ端は使わない）。結果を `data/supplement/rail_closed.geojson` に加える（同じ区間IDは置き換える）
+   - 区間IDは事業者・路線・`closed`・番号から作る。加える廃線は `tools/build_closed_osm.py` の `TARGETS` に書く
+   - Overpass API は User-Agent がないと 406 を返すことがある
+   - 区間が増えるので区間データの版が変わる（前の版は版の履歴に残るので、前の版のバックアップも読める）
 5. 鉄道のベクトルタイルを作る（約8MB）
    - 4b・4・5 とアプリへのコピーは `scripts/build-rail.sh` でまとめて行える（OSM の取得は除く）。路線網とタイルの片方だけを作り直すと、地図に描かれた区間をアプリが知らずタップできなくなるので、必ず一緒に作る
    ```bash
