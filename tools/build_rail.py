@@ -353,11 +353,15 @@ def read_closed() -> list[dict]:
     if not os.path.exists(CLOSED):
         return []
     closed = gpd.read_file(CLOSED).to_crs(METRIC)
+    # 廃止日は YYYY-MM-DD の文字列のまま使う（geopandas は日時として解釈し、時刻を付けてしまう）
+    with open(CLOSED, encoding="utf-8") as f:
+        dates = {ft["properties"]["seg_id"]: ft["properties"].get("closed")
+                 for ft in json.load(f)["features"]}
     return [{
         "seg_id": r["seg_id"], "operator": r["operator"], "line": r["line"],
         "from_station": None, "to_station": None,
         "rail_type": None, "operator_type": None,
-        "opened": None, "closed": r["closed"] or "unknown", "source": "closed",
+        "opened": None, "closed": dates.get(r["seg_id"]) or "unknown", "source": "closed",
         "geometry": r.geometry,
     } for _, r in closed.sort_values("seg_id").iterrows()]
 
