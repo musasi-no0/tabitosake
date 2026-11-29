@@ -36,6 +36,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // アプリ一覧での表示名（AndroidManifest.xml の android:label）。debug・profile 版は見分けられるようにする
+        manifestPlaceholders["appLabel"] = "旅と酒。"
     }
 
     signingConfigs {
@@ -53,6 +55,13 @@ android {
         debug {
             // リリース版と別のアプリとして並べてインストールできるようにする（署名が違うため）
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "旅と酒。debug"
+        }
+        // profile 版（性能の計測用。Flutter の Gradle プラグインが作る）も同じ理由で別のアプリにする。
+        // 同じパッケージ名のままだと、署名の違いでリリース版の上に入れられず、記録を消して入れ直すことになりかねない
+        maybeCreate("profile").apply {
+            applicationIdSuffix = ".profile"
+            manifestPlaceholders["appLabel"] = "旅と酒。計測"
         }
         release {
             signingConfig = signingConfigs.getByName(
