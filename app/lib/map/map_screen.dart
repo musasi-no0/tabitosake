@@ -15,6 +15,7 @@ import '../data/visit_status.dart';
 import '../rail/rail_sheets.dart';
 import '../rail/route_list_screen.dart';
 import '../stats/stats_screen.dart';
+import '../perf.dart';
 import 'map_style.dart';
 
 /// 地図のタップで何を選ぶか
@@ -45,13 +46,26 @@ class _MapScreenState extends State<MapScreen> {
   );
 
   Future<String> _prepare() async {
-    final uea = await AssetInstaller.install('uea2020.pmtiles');
-    final rail = await AssetInstaller.install('rail.pmtiles');
-    _graph = await RailGraph.load();
-    _areas = await AreaIndex.load();
-    await _store.load();
+    final total = Stopwatch()..start();
+    final uea = await Perf.measure(
+      'install uea2020',
+      () => AssetInstaller.install('uea2020.pmtiles'),
+    );
+    final rail = await Perf.measure(
+      'install rail',
+      () => AssetInstaller.install('rail.pmtiles'),
+    );
+    _graph = await Perf.measure('RailGraph.load', RailGraph.load);
+    _areas = await Perf.measure('AreaIndex.load', AreaIndex.load);
+    await Perf.measure('store.load', _store.load);
     // 区間データの作り直しで区間IDが変わっていたら、乗車記録を今の区間に移す
-    final migrated = await _store.migrateRetired(_graph);
+    final migrated = await Perf.measure(
+      'migrateRetired',
+      () => _store.migrateRetired(_graph),
+    );
+    if (Perf.enabled) {
+      debugPrint('perf: prepare ${total.elapsedMilliseconds}ms');
+    }
     if (migrated > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -160,6 +174,7 @@ class _MapScreenState extends State<MapScreen> {
   Future<void> _onRailClick(Point<double> point) async {
     final c = _controller;
     if (c == null) return;
+    final sw = Stopwatch()..start();
     // 線は細くてタップしにくいので、タップ位置の周りも含めて探す
     const r = 14.0;
     final features = await c.queryRenderedFeaturesInRect(
@@ -183,6 +198,12 @@ class _MapScreenState extends State<MapScreen> {
         (nearest.values.toList()..sort((a, b) => a.$2.compareTo(b.$2)))
             .map((e) => e.$1)
             .toList();
+    if (Perf.enabled) {
+      debugPrint(
+        'perf: rail tap query ${sw.elapsedMilliseconds}ms '
+        '(features=${features.length})',
+      );
+    }
     if (!mounted) return;
     if (candidates.isEmpty) {
       _railSheet?.close(); // 線のない所をタップしたら選択を解除する
@@ -478,6 +499,7 @@ class _MapScreenState extends State<MapScreen> {
                 onMapCreated: (c) => _controller = c,
                 onStyleLoadedCallback: () {
                   _styleLoaded = true;
+                  if (Perf.enabled) debugPrint('perf: style loaded');
                   _controller?.moveCamera(
                     CameraUpdate.newLatLngBounds(
                       _japan,

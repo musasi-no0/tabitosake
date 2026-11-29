@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'map/map_screen.dart';
+import 'perf.dart';
 
 void main() {
   runApp(const TabiToSakeApp());
+  Perf.watchFrames();
 }
 
 class TabiToSakeApp extends StatelessWidget {

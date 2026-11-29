@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
+import '../perf.dart';
+
 /// 鉄道の区間1つ
 class RailSegment {
   const RailSegment(this.id, this.route, this.from, this.to, this.km);
@@ -231,7 +233,10 @@ class RailGraph {
   /// [ids] の区間（例: 乗車済み）を、路線の中でつながったまとまりに分ける。
   /// まとまりごとに端の駅（駅の並び順）と距離を返す。並びは路線の駅の順。
   /// 枝分かれしているまとまりは端が3つ以上になる。端が駅でないとき（分岐）は空文字。
-  List<RailRun> runs(RailRoute route, Set<String> ids) {
+  List<RailRun> runs(RailRoute route, Set<String> ids) =>
+      Perf.measureSync('runs ${route.line}', () => _runs(route, ids));
+
+  List<RailRun> _runs(RailRoute route, Set<String> ids) {
     final order = stationsOf(route);
     int rank(String name) {
       final i = order.indexOf(name);
