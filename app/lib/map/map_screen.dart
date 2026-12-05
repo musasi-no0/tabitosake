@@ -535,6 +535,11 @@ class _MapScreenState extends State<MapScreen> {
             children: [
               MapLibreMap(
                 styleString: snap.data!,
+                // SurfaceView（既定）は、スリープで地図の仮想ディスプレイが作り直されたあと描き直されず、
+                // 真っ黒のままになることがある（Issue #5）。TextureView なら最後の絵が描き直される
+                androidView: const AndroidMapView(
+                  surface: AndroidMapSurface.textureView,
+                ),
                 initialCameraPosition: const CameraPosition(
                   target: LatLng(37.5, 137.5),
                   zoom: 4.3,
