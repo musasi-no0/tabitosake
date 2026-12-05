@@ -272,7 +272,7 @@ class _MapScreenState extends State<MapScreen> {
                 ),
                 title: Text(s.route.label),
                 subtitle: Text(
-                  s.route.isClosed
+                  !_graph.hasStationNames(s)
                       ? '${s.route.operator}・廃線区間'
                       : '${s.route.operator}・${name(s.from, s.route)} ― ${name(s.to, s.route)}',
                 ),

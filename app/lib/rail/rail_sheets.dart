@@ -10,7 +10,7 @@ String _km(double v) => '${v.toStringAsFixed(1)} km';
 
 /// 範囲の表示名（「A ～ B」、支線があれば添える）
 String _runLabel(RailRun run, RailRoute route) {
-  if (route.isClosed) return '廃線区間';
+  if (route.isClosed && run.ends.every((e) => e.isEmpty)) return '廃線区間';
   String name(String n) => n.isEmpty ? '（分岐）' : n;
   final e = run.ends;
   final main = '${name(e[0])} ～ ${name(e.length > 1 ? e[1] : e[0])}';
@@ -171,7 +171,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
-                    route.isClosed
+                    !graph.hasStationNames(segment)
                         ? '廃線区間・${_km(segment.km)}'
                         : '${nodeName(segment.from)} ― ${nodeName(segment.to)}・${_km(segment.km)}',
                   ),

@@ -345,25 +345,37 @@ def read_supplement() -> list[dict]:
 
 
 def read_closed() -> list[dict]:
-    """N02 にない廃線（data/supplement/rail_closed.geojson）を区間にする。
+    """廃線（data/supplement/rail_closed.geojson）を区間にする。
 
     区間IDはファイルに書いたものを使う（端末の乗車記録が指しているIDを変えないため）。
-    駅は持たないので、区間ごとに独立した節点になる。
+    N02 にない廃線のほか、N02 にまだ入っているが廃止された区間も、N02 と同じ区間IDで書く
+    （main で N02 側の同じ区間を除く）。
+    両端の駅名（from_station / to_station）があれば、同じ路線の同じ駅名の区間とつながる。
+    なければ、区間ごとに独立した節点になる。
     """
     if not os.path.exists(CLOSED):
         return []
     closed = gpd.read_file(CLOSED).to_crs(METRIC)
-    # 廃止日は YYYY-MM-DD の文字列のまま使う（geopandas は日時として解釈し、時刻を付けてしまう）
+    # 属性は元の JSON から読む（geopandas は廃止日を日時として解釈して時刻を付け、
+    # 一部の区間にしかない駅名を NaN にしてしまう）
     with open(CLOSED, encoding="utf-8") as f:
-        dates = {ft["properties"]["seg_id"]: ft["properties"].get("closed")
-                 for ft in json.load(f)["features"]}
-    return [{
-        "seg_id": r["seg_id"], "operator": r["operator"], "line": r["line"],
-        "from_station": None, "to_station": None,
-        "rail_type": None, "operator_type": None,
-        "opened": None, "closed": dates.get(r["seg_id"]) or "unknown", "source": "closed",
-        "geometry": r.geometry,
-    } for _, r in closed.sort_values("seg_id").iterrows()]
+        props = {ft["properties"]["seg_id"]: ft["properties"] for ft in json.load(f)["features"]}
+    out = []
+    for _, r in closed.sort_values("seg_id").iterrows():
+        p = props[r["seg_id"]]
+        op, line = p["operator"], p["line"]
+        a, b = p.get("from_station"), p.get("to_station")
+        seg = {
+            "seg_id": p["seg_id"], "operator": op, "line": line,
+            "from_station": a, "to_station": b,
+            "rail_type": None, "operator_type": None,
+            "opened": None, "closed": p.get("closed") or "unknown", "source": "closed",
+            "geometry": r.geometry,
+        }
+        if a and b:
+            seg["_graph_nodes"] = (f"{op}|{line}|{a}", f"{op}|{line}|{b}")
+        out.append(seg)
+    return out
 
 
 def rail_version(seg_ids) -> str:
@@ -507,6 +519,20 @@ def main() -> int:
             df.loc[m, ["N02_004", "N02_003"]] = [op, line]
 
     segs, stations = build_segments(sec, sta, warnings)
+    # --- 廃線（N02 にない線と、N02 にまだあるが廃止された区間）---
+    closed_segs = read_closed()
+    closed_ids = {s["seg_id"] for s in closed_segs}
+    moved = [s for s in segs if s["seg_id"] in closed_ids]
+    if moved:
+        # N02 にまだある廃止区間は、N02 側を除いて廃線の区間だけを使う（区間IDは同じ）
+        segs = [s for s in segs if s["seg_id"] not in closed_ids]
+        # その路線の駅のうち、現役の区間がなくなった駅は地図に出さない
+        lines_moved = {(s["operator"], s["line"]) for s in moved}
+        used = {(s["operator"], s["line"], n) for s in segs
+                for n in (s["from_station"], s["to_station"]) if n}
+        stations = [st for st in stations
+                    if (st["operator"], st["line"]) not in lines_moved
+                    or (st["operator"], st["line"], st["name"]) in used]
     seg_gdf = gpd.GeoDataFrame(segs, geometry="geometry", crs=METRIC)
     by_route: dict[tuple, list[dict]] = defaultdict(list)
     for s in segs:
@@ -514,8 +540,6 @@ def main() -> int:
 
     # --- N02 にない線（OpenStreetMap から取り出した連絡線）を加える ---
     supplement_segs = read_supplement()
-    # --- N02 にない廃線を加える ---
-    closed_segs = read_closed()
 
     # --- 書き出し ---
     os.makedirs(BUILD, exist_ok=True)
@@ -544,12 +568,14 @@ def main() -> int:
              f"- 駅: {len(stations):,}",
              f"- 連絡線（OSM）: {len(supplement_segs)} 区間",
              f"- 廃線: {len(closed_segs)} 区間"
-             f"（{sum(km[s['seg_id']] for s in closed_segs):,.0f} km）",
+             f"（{sum(km[s['seg_id']] for s in closed_segs):,.0f} km、"
+             f"うち N02 にまだある廃止区間 {len(moved)}）",
              f"- 区間IDの引き継ぎ表: {len(retired):,} 件（今はない区間 → 形が重なる今の区間）",
              f"- 区間データの版: {version}（履歴 {len(versions)} 版）", "",
              "## 廃線", ""]
     for s in closed_segs:
-        lines.append(f"- {s['operator']} {s['line']}: {km[s['seg_id']]:.1f} km")
+        between = f" {s['from_station']}～{s['to_station']}" if s["from_station"] else ""
+        lines.append(f"- {s['operator']} {s['line']}{between}: {km[s['seg_id']]:.1f} km（{s['closed']}）")
     lines += ["", "## 警告", ""] + [f"- {w}" for w in warnings]
     with open(os.path.join(BUILD, "rail_report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

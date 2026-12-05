@@ -57,6 +57,8 @@ podman build -t appdev-data containers/data
    - そのため、**アプリを配ったあとに作り直すときは、前回の `data/build/rail_segments.geojson` を消さずに実行する**
    - N02-24 で事業者名と路線名が入れ替わっている2路線を補正する
    - N02 にない廃線（BRT 転換区間を含む）は `data/supplement/rail_closed.geojson`（git 管理）から、出典 `closed` の区間として加える。区間IDはファイルに書いたものを使う（PoC で旧記録の線から取り出した8区間と、OSM から作ったふるさと銀河線。わかる範囲で加えていく）
+   - N02 にまだあるが廃止された区間も、N02 と同じ区間IDで `rail_closed.geojson` に書く（4d）。N02 に同じ区間IDがあれば N02 側を除いて廃線として扱い、その路線で現役の区間がなくなった駅は地図に出さない
+   - 廃線の区間に両端の駅名（`from_station` / `to_station`）があれば、同じ路線の同じ駅名の区間とつながる。ないものは区間ごとに独立する
    - 結果は `data/build/rail_report.md`
 4b. N02 にない連絡線を OpenStreetMap から補う（湘南新宿ラインが通る大崎支線、駒込付近から東北貨物線への山手貨物線の連絡線）
    ```bash
@@ -80,6 +82,14 @@ podman build -t appdev-data containers/data
    - 区間IDは事業者・路線・`closed`・番号から作る。加える廃線は `tools/build_closed_osm.py` の `TARGETS` に書く
    - Overpass API は User-Agent がないと 406 を返すことがある
    - 区間が増えるので区間データの版が変わる（前の版は版の履歴に残るので、前の版のバックアップも読める）
+4d. N02 にまだあるが廃止された区間を廃線に移す（今は留萌線 深川～石狩沼田、2026-04-01 廃止）
+   ```bash
+   scripts/data.sh python -I tools/build_closed_n02.py   # 前回の data/build/rail_segments.geojson から区間を探す
+   scripts/build-rail.sh
+   ```
+   - 移す区間は `tools/build_closed_n02.py` の `TARGETS`（事業者・路線・両端の駅・廃止日）に書く。区間ID・駅名・形ごと `rail_closed.geojson` に書くので、後の N02 の版で区間が消えても乗車記録はそのまま使える
+   - 区間IDは変えないので、区間データの版は変わらない
+   - N02 を新しい版にしたら、その版で消えた区間を `TARGETS` から外してよい（形は `rail_closed.geojson` に残る）
 5. 鉄道のベクトルタイルを作る（約8MB）
    - 4b・4・5 とアプリへのコピーは `scripts/build-rail.sh` でまとめて行える（OSM の取得は除く）。路線網とタイルの片方だけを作り直すと、地図に描かれた区間をアプリが知らずタップできなくなるので、必ず一緒に作る
    ```bash
