@@ -214,7 +214,8 @@ class _SegmentSheetState extends State<SegmentSheet> {
                     value: _runDate,
                     onChanged: (d) => setState(() => _runDate = d),
                   ),
-                  FilledButton.icon(
+                  // 操作のボタンは白地にする（塗りつぶしは「選ばれた状態」に見えるため）
+                  OutlinedButton(
                     onPressed: () async {
                       final label = _runLabel(run, route);
                       await store.setRidden(
@@ -227,8 +228,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
                         () => _result = '$label（${_km(run.km)}）を乗車済みにしました',
                       );
                     },
-                    icon: const Icon(Icons.check),
-                    label: const Text('この未乗区間を乗車済みにする'),
+                    child: const Text('この未乗区間を乗車済みにする'),
                   ),
                 ] else ...[
                   const SizedBox(height: 12),

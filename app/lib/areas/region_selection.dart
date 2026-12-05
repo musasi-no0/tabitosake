@@ -125,7 +125,8 @@ mixin RegionSelection<T extends StatefulWidget> on State<T> {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        child: FilledButton.icon(
+        // 操作のボタンは白地にする（塗りつぶしは「選ばれた状態」に見えるため）
+        child: OutlinedButton.icon(
           onPressed: sel.isEmpty ? null : bulkEdit,
           icon: const Icon(Icons.edit),
           label: const Text('段階を変える'),
