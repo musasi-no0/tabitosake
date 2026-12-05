@@ -40,9 +40,9 @@ Map<String, Object?> _ride(String id) => {'seg_id': id, 'updated_at': null};
 Future<RecordsStore> _seeded(AppDatabase db) async {
   final store = RecordsStore(db);
   await store.load();
-  await store.toggleFlag('UEA2020:01100', VisitStatus.stayed);
+  await store.setStatus('UEA2020:01100', VisitStatus.stayed);
   await store.setMemo('UEA2020:01100', '再訪したい');
-  await store.toggleFlag('UEA2020:13100', VisitStatus.lived);
+  await store.setStatus('UEA2020:13100', VisitStatus.lived);
   await store.setRidden(['seg_00000000000a', 'seg_00000000000b'], true);
   return store;
 }
@@ -76,11 +76,11 @@ void main() {
     await db.close();
   });
 
-  test('フラグの切り替えは保存され、元に戻せる', () async {
+  test('段階の変更は保存され、元に戻せる', () async {
     final db = AppDatabase(NativeDatabase.memory());
     final store = await _seeded(db);
 
-    await store.toggleFlag('UEA2020:11202', VisitStatus.passed); // 記録のない都市圏
+    await store.setStatus('UEA2020:11202', VisitStatus.passed); // 記録のない都市圏
     expect(
       store.areasByTopStatus()[VisitStatus.passed],
       contains('UEA2020:11202'),
@@ -99,16 +99,84 @@ void main() {
     await db.close();
   });
 
+  test('段階は1つだけ持ち、下の段階を選ぶと上の段階は外れる', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = RecordsStore(db);
+    await store.load();
+    await store.setStatus('PREF:13', VisitStatus.lived);
+    await store.setStatus('PREF:13', VisitStatus.alighted);
+    expect(store.area('PREF:13').flags, {VisitStatus.alighted});
+    await store.setStatus('PREF:13', null);
+    expect(store.area('PREF:13').flags, isEmpty);
+  });
+
+  test('段階をまとめて変えられ、まとめて元に戻せる', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = RecordsStore(db);
+    await store.load();
+    await store.setStatus('PREF:13', VisitStatus.lived);
+    await store.setMemo('PREF:13', 'メモ');
+    await store.setStatus('PREF:27', VisitStatus.stayed);
+
+    final ids = ['PREF:01', 'PREF:13', 'PREF:27'];
+    expect(await store.setStatusMany(ids, VisitStatus.stayed), 2);
+    expect(store.area('PREF:01').flags, {VisitStatus.stayed});
+    expect(store.area('PREF:13').flags, {VisitStatus.stayed});
+    expect(store.area('PREF:13').memo, 'メモ'); // メモは残る
+
+    // DB にも保存されている
+    final reloaded = RecordsStore(db);
+    await reloaded.load();
+    expect(reloaded.area('PREF:01').flags, {VisitStatus.stayed});
+
+    await store.undo();
+    expect(store.area('PREF:01').flags, isEmpty);
+    expect(store.area('PREF:13').flags, {VisitStatus.lived});
+    expect(store.area('PREF:27').flags, {VisitStatus.stayed});
+
+    expect(await store.setStatusMany(ids, null), 2);
+    expect(store.area('PREF:27').flags, isEmpty);
+  });
+
+  test('複数の段階が付いた古い記録は、読み込むと一番上だけになる', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = RecordsStore(db);
+    final r = await store.importJson(
+      _backup(
+        areas: [
+          {
+            'area_id': 'UEA2020:13100',
+            'passed': true,
+            'stayed': true,
+            'memo': 'm',
+          },
+        ],
+      ),
+      _check,
+    );
+    expect(r.areas, 1);
+    expect(store.area('UEA2020:13100').flags, {VisitStatus.stayed});
+    expect(store.area('UEA2020:13100').memo, 'm');
+    expect(store.canUndo, isFalse);
+    // DB にも一番上だけが残る
+    final reloaded = RecordsStore(db);
+    await reloaded.load();
+    expect(reloaded.area('UEA2020:13100').flags, {VisitStatus.stayed});
+  });
+
   test('バックアップの書き出しと読み込みで記録が元どおりになる', () async {
     final db1 = AppDatabase(NativeDatabase.memory());
     final src = await _seeded(db1);
-    await src.toggleFlag('UEA2020:11202', VisitStatus.walked);
+    await src.setStatus('UEA2020:11202', VisitStatus.walked);
     await src.setRidden(['seg_00000000000c'], true);
     final json = await src.exportJson(_data);
 
     final db2 = AppDatabase(NativeDatabase.memory());
     final dst = await _seeded(db2);
-    await dst.toggleFlag('UEA2020:13100', VisitStatus.passed); // 読み込みで消える変更
+    await dst.setStatus('UEA2020:13100', VisitStatus.passed); // 読み込みで消える変更
     final r = await dst.importJson(json, _check);
     expect((r.areas, r.rides), (3, 3));
     expect((r.brokenAreas, r.brokenRides), (0, 0));
@@ -183,6 +251,26 @@ void main() {
       expect(store.area('UEA2020:13100').top, VisitStatus.lived);
       expect(store.area('UEA2025:13100').top, VisitStatus.walked);
       expect(store.area('UEA2020:99999').flags, isEmpty);
+    });
+
+    test('都道府県の記録は PREF:01〜PREF:47 だけを取り込み、都市圏とは別に持つ', () async {
+      final r = await store.importJson(
+        _backup(
+          areas: [
+            {'area_id': 'PREF:13', 'stayed': true},
+            {'area_id': 'PREF:01', 'passed': true},
+            {'area_id': 'PREF:48', 'walked': true}, // 範囲外
+            {'area_id': 'PREF:1', 'walked': true}, // 桁が違う
+            {'area_id': 'UEA2020:13100', 'lived': true},
+          ],
+        ),
+        _check,
+      );
+      expect((r.areas, r.brokenAreas), (3, 2));
+      expect(store.area('PREF:13').top, VisitStatus.stayed);
+      expect(store.area('PREF:01').top, VisitStatus.passed);
+      expect(store.area('UEA2020:13100').top, VisitStatus.lived);
+      expect(store.area('PREF:48').flags, isEmpty);
     });
   });
 

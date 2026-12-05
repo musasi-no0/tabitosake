@@ -42,6 +42,14 @@ class RecordsStore extends ChangeNotifier {
   AreaRecord area(String areaId) => _areas[areaId] ?? const AreaRecord();
   Set<String> get riddenSegments => Set.unmodifiable(_ridden);
   bool get canUndo => _undo != null;
+
+  /// 「元に戻す」を出さなくする（画面を開き直したときなど、前の操作を取り消させない）
+  void forgetUndo() {
+    if (_undo == null) return;
+    _undo = null;
+    notifyListeners();
+  }
+
   bool isRidden(String segId) => _ridden.contains(segId);
 
   /// 一番上の段階ごとの area_id 一覧（地図の色分け用）
@@ -78,6 +86,16 @@ class RecordsStore extends ChangeNotifier {
     _ridden
       ..clear()
       ..addAll((await _db.select(_db.segmentRides).get()).map((r) => r.segId));
+    // 段階は1つだけ持つ（2026-12-05 決定）。それ以前の記録や古いバックアップで複数の段階が
+    // 付いているものは、一番上だけを残す（地図の色・統計は前から一番上で数えているので変わらない）
+    final multi = {
+      for (final MapEntry(key: id, value: r) in _areas.entries)
+        if (r.flags.length > 1) id: r.copyWith(flags: {r.top!}),
+    };
+    if (multi.isNotEmpty) {
+      _areas.addAll(multi);
+      await _write(multi);
+    }
     notifyListeners();
   }
 
@@ -269,12 +287,21 @@ class RecordsStore extends ChangeNotifier {
     VisitStatus.lived => r.lived,
   };
 
-  /// フラグを切り替える
-  Future<void> toggleFlag(String areaId, VisitStatus s) {
-    final cur = area(areaId);
-    final flags = {...cur.flags};
-    flags.contains(s) ? flags.remove(s) : flags.add(s);
-    return _save(areaId, cur.copyWith(flags: flags));
+  /// 段階を [s] にする（null なら未踏）。段階は1つだけ持つので、ほかの段階は外れる
+  Future<void> setStatus(String areaId, VisitStatus? s) =>
+      setStatusMany([areaId], s);
+
+  /// [areaIds] のすべてで段階を [s] にする（null なら未踏）。メモは変えない。
+  /// まとめて1回の操作として元に戻せる。記録が変わった数を返す
+  Future<int> setStatusMany(Iterable<String> areaIds, VisitStatus? s) async {
+    final flags = {?s};
+    final next = <String, AreaRecord>{
+      for (final id in areaIds)
+        if (!setEquals(area(id).flags, flags))
+          id: area(id).copyWith(flags: flags),
+    };
+    await _saveAll(next);
+    return next.length;
   }
 
   Future<void> setMemo(String areaId, String memo) =>
@@ -355,25 +382,37 @@ class RecordsStore extends ChangeNotifier {
     });
   }
 
-  Future<void> _save(String areaId, AreaRecord next) async {
-    final before = area(areaId);
-    _undo = () => _save(areaId, before);
-    _areas[areaId] = next;
+  Future<void> _save(String areaId, AreaRecord next) =>
+      _saveAll({areaId: next});
+
+  /// 記録をまとめて保存する。元に戻すと、まとめて前の記録に戻る
+  Future<void> _saveAll(Map<String, AreaRecord> next) async {
+    if (next.isEmpty) return;
+    final before = {for (final id in next.keys) id: area(id)};
+    _undo = () => _saveAll(before);
+    _areas.addAll(next);
     notifyListeners();
-    await _db
-        .into(_db.areaVisits)
-        .insertOnConflictUpdate(
+    await _write(next);
+  }
+
+  /// 記録を DB に書く
+  Future<void> _write(Map<String, AreaRecord> next) async {
+    final now = DateTime.now();
+    await _db.batch(
+      (b) => b.insertAllOnConflictUpdate(_db.areaVisits, [
+        for (final MapEntry(key: id, value: r) in next.entries)
           AreaVisitsCompanion.insert(
-            areaId: areaId,
-            passed: Value(next.flags.contains(VisitStatus.passed)),
-            alighted: Value(next.flags.contains(VisitStatus.alighted)),
-            walked: Value(next.flags.contains(VisitStatus.walked)),
-            stayed: Value(next.flags.contains(VisitStatus.stayed)),
-            lived: Value(next.flags.contains(VisitStatus.lived)),
-            memo: Value(next.memo),
-            updatedAt: DateTime.now(),
+            areaId: id,
+            passed: Value(r.flags.contains(VisitStatus.passed)),
+            alighted: Value(r.flags.contains(VisitStatus.alighted)),
+            walked: Value(r.flags.contains(VisitStatus.walked)),
+            stayed: Value(r.flags.contains(VisitStatus.stayed)),
+            lived: Value(r.flags.contains(VisitStatus.lived)),
+            memo: Value(r.memo),
+            updatedAt: now,
           ),
-        );
+      ]),
+    );
   }
 }
 
@@ -422,10 +461,16 @@ class BackupCheck {
   bool isKnownSegment(String segId, String? backupVersion) =>
       segmentExists(segId) || !railVersions.contains(backupVersion);
 
-  /// 都市圏IDを取り込んでよいか。都市圏IDには版が付いているので（UEA2020:13100）、
-  /// 今の版なのに一覧にない ID は壊れている。ほかの版の ID は残す
-  bool isKnownArea(String areaId) =>
-      areaExists(areaId) || !areaId.startsWith('$areaVersion:');
+  /// 地域の ID を取り込んでよいか。
+  /// - 都道府県（PREF:01〜PREF:47）は、その範囲にない ID が壊れている
+  /// - 都市圏の ID には版が付いているので（UEA2020:13100）、今の版なのに一覧にない ID は壊れている。
+  ///   ほかの版の ID は残す
+  bool isKnownArea(String areaId) {
+    if (areaId.startsWith('${PrefectureInfo.idPrefix}:')) {
+      return PrefectureInfo.isValidId(areaId);
+    }
+    return areaExists(areaId) || !areaId.startsWith('$areaVersion:');
+  }
 }
 
 /// バックアップの読み込み結果（取り込んだ件数と、壊れていて除いた件数）

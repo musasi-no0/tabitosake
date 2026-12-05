@@ -56,8 +56,100 @@ const prefectureNames = [
 
 String prefectureName(String code) => prefectureNames[int.parse(code) - 1];
 
+/// 都道府県の地方（一覧の見出し・統計の集計に使う）
+String regionOfPrefecture(String code) => switch (int.parse(code)) {
+  1 => '北海道',
+  <= 7 => '東北',
+  <= 14 => '関東',
+  <= 23 => '中部',
+  <= 30 => '近畿',
+  <= 35 => '中国',
+  <= 39 => '四国',
+  _ => '九州・沖縄',
+};
+
+/// 地方の並び順
+const regionNames = ['北海道', '東北', '関東', '中部', '近畿', '中国', '四国', '九州・沖縄'];
+
+/// 地図で色分けして踏破を記録する地域（都道府県・都市圏）に共通の部分
+abstract interface class Region {
+  /// 記録の ID（都道府県は PREF:13、都市圏は UEA2020:13100）
+  String get id;
+  String get displayName;
+
+  /// 詳細の1行目（都道府県・分類など）
+  String get summary;
+
+  /// 詳細の2行目（なければ null）
+  String? get detail;
+
+  /// 地図をこの地域に合わせる範囲
+  LatLngBounds get bounds;
+}
+
+LatLngBounds _bbox(List bbox) => LatLngBounds(
+  southwest: LatLng((bbox[1] as num).toDouble(), (bbox[0] as num).toDouble()),
+  northeast: LatLng((bbox[3] as num).toDouble(), (bbox[2] as num).toDouble()),
+);
+
+/// 都道府県（tools/build_uea.py が書き出す prefectures.json）。
+/// 記録は都市圏とは別に持つ（都市圏の記録から決めない）
+class PrefectureInfo implements Region {
+  PrefectureInfo.fromJson(Map<String, dynamic> j)
+    : id = j['area_id'] as String,
+      code = j['code'] as String,
+      name = j['name'] as String,
+      bounds = _bbox(j['bbox'] as List);
+
+  @override
+  final String id;
+
+  /// 都道府県コード（01〜47）
+  final String code;
+  final String name;
+  @override
+  final LatLngBounds bounds;
+
+  String get region => regionOfPrefecture(code);
+
+  @override
+  String get displayName => name;
+  @override
+  String get summary => region == '北海道' ? '北海道' : '$region地方';
+  @override
+  String? get detail => null;
+
+  bool matches(String query) => name.contains(query);
+
+  /// 都道府県の ID の頭
+  static const idPrefix = 'PREF';
+  static final _idPattern = RegExp(r'^PREF:(0[1-9]|[1-3][0-9]|4[0-7])$');
+
+  /// 都道府県の ID として正しいか（PREF:01〜PREF:47）
+  static bool isValidId(String id) => _idPattern.hasMatch(id);
+}
+
+class PrefectureIndex {
+  PrefectureIndex._(this.prefectures)
+    : byId = {for (final p in prefectures) p.id: p};
+
+  /// 都道府県コード順（北から）
+  final List<PrefectureInfo> prefectures;
+  final Map<String, PrefectureInfo> byId;
+
+  static Future<PrefectureIndex> load() async {
+    final j = jsonDecode(
+      await rootBundle.loadString('assets/data/prefectures.json'),
+    ) as Map<String, dynamic>;
+    return PrefectureIndex._([
+      for (final p in (j['prefectures'] as List).cast<Map<String, dynamic>>())
+        PrefectureInfo.fromJson(p),
+    ]);
+  }
+}
+
 /// 都市圏の属性（tools/build_uea.py が書き出す uea2020_areas.json）
-class AreaInfo {
+class AreaInfo implements Region {
   AreaInfo.fromJson(Map<String, dynamic> j)
     : id = j['area_id'] as String,
       shortName = j['short_name'] as String,
@@ -67,17 +159,9 @@ class AreaInfo {
       memberCount = j['member_count'] as int,
       pref = j['pref'] as String,
       prefs = (j['prefs'] as List).cast<String>(),
-      bounds = LatLngBounds(
-        southwest: LatLng(
-          (j['bbox'][1] as num).toDouble(),
-          (j['bbox'][0] as num).toDouble(),
-        ),
-        northeast: LatLng(
-          (j['bbox'][3] as num).toDouble(),
-          (j['bbox'][2] as num).toDouble(),
-        ),
-      );
+      bounds = _bbox(j['bbox'] as List);
 
+  @override
   final String id;
   final String shortName;
 
@@ -92,10 +176,17 @@ class AreaInfo {
 
   /// 構成市町村の都道府県コード（県境をまたぐ都市圏は複数）
   final List<String> prefs;
+  @override
   final LatLngBounds bounds;
 
+  @override
   String get displayName => '$shortName都市圏';
   String get classLabel => isMetropolitan ? '大都市雇用圏' : '小都市雇用圏';
+  @override
+  String get summary =>
+      '${prefectureName(pref)}・$classLabel・構成市町村 $memberCount';
+  @override
+  String? get detail => '中心都市: $centerNames';
 
   bool matches(String query) =>
       shortName.contains(query) ||

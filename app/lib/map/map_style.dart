@@ -8,14 +8,21 @@ import '../data/visit_status.dart';
 ///   背景地図（地理院タイル・淡色）
 ///   areas-base           … 全都市圏（未踏の色）。タップの当たり判定にも使う
 ///   `areas-<status>`     … 踏破状況ごとの塗り。フィルタで対象の都市圏を切り替える
+///   prefs-base           … 全都道府県（未踏の色）。都道府県モードだけで表示する
+///   `prefs-<status>`     … 都道府県の踏破状況ごとの塗り
 ///   municipalities-line  … 市町村界（拡大時のみ）
-///   areas-line           … 都市圏の境界
+///   areas-line           … 都市圏の境界（都市圏・鉄道モード）
+///   prefs-line           … 都道府県の境界（都道府県モード）
 ///   rail-selection       … 選んだ路線・区間の強調（線の下に太く敷く）
 ///   rail-*               … 鉄道（未乗・乗車済み・廃線）
 ///   stations             … 駅（拡大時のみ）
 class MapStyle {
   static const areaStatusLayerPrefix = 'areas-';
   static const areaHitLayer = 'areas-base';
+  static const areaLineLayer = 'areas-line';
+  static const prefStatusLayerPrefix = 'prefs-';
+  static const prefHitLayer = 'prefs-base';
+  static const prefLineLayer = 'prefs-line';
   static const railRiddenLayer = 'rail-ridden';
   static const railRiddenColor = '#D62728';
   static const railSelectionLayer = 'rail-selection';
@@ -46,6 +53,21 @@ class MapStyle {
   ];
 
   static String areaLayerId(VisitStatus s) => '$areaStatusLayerPrefix${s.key}';
+  static String prefLayerId(VisitStatus s) => '$prefStatusLayerPrefix${s.key}';
+
+  /// 都市圏モードで表示する層（塗りと境界線）
+  static List<String> get areaLayers => [
+    areaHitLayer,
+    ...VisitStatus.values.map(areaLayerId),
+    areaLineLayer,
+  ];
+
+  /// 都道府県モードで表示する層（塗りと境界線）
+  static List<String> get prefLayers => [
+    prefHitLayer,
+    ...VisitStatus.values.map(prefLayerId),
+    prefLineLayer,
+  ];
 
   /// [ids] に含まれる区間・都市圏だけを表示するフィルタ
   static List<Object> inFilter(String property, Iterable<String> ids) => [
@@ -119,6 +141,28 @@ class MapStyle {
             'filter': inFilter('area_id', areasByStatus[s] ?? const []),
             'paint': {'fill-color': cssColor(s.color), 'fill-opacity': 0.6},
           },
+        // 都道府県（都道府県モードだけで表示する。最初は都市圏モードなので隠しておく）
+        {
+          'id': prefHitLayer,
+          'type': 'fill',
+          'source': 'uea',
+          'source-layer': 'prefectures',
+          'layout': {'visibility': 'none'},
+          'paint': {
+            'fill-color': cssColor(VisitStatus.unvisitedColor),
+            'fill-opacity': 0.35,
+          },
+        },
+        for (final s in VisitStatus.values)
+          {
+            'id': prefLayerId(s),
+            'type': 'fill',
+            'source': 'uea',
+            'source-layer': 'prefectures',
+            'layout': {'visibility': 'none'},
+            'filter': inFilter('area_id', areasByStatus[s] ?? const []),
+            'paint': {'fill-color': cssColor(s.color), 'fill-opacity': 0.6},
+          },
         {
           'id': 'municipalities-line',
           'type': 'line',
@@ -128,7 +172,7 @@ class MapStyle {
           'paint': {'line-color': '#9E9E9E', 'line-width': 0.5},
         },
         {
-          'id': 'areas-line',
+          'id': areaLineLayer,
           'type': 'line',
           'source': 'uea',
           'source-layer': 'areas',
@@ -142,6 +186,25 @@ class MapStyle {
               0.4,
               10,
               1.5,
+            ],
+          },
+        },
+        {
+          'id': prefLineLayer,
+          'type': 'line',
+          'source': 'uea',
+          'source-layer': 'prefectures',
+          'layout': {'visibility': 'none'},
+          'paint': {
+            'line-color': '#424242',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.6,
+              10,
+              2.0,
             ],
           },
         },

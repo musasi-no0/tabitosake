@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/rail_graph.dart';
 import '../data/records.dart';
+import '../widgets/search_field.dart';
 
 /// 路線の一覧。事業者名・路線名で探し、乗車済みの割合を見る（S-4-4）。
 /// 路線を選ぶと、その路線を返して閉じる。
@@ -44,11 +45,8 @@ class _RouteListScreenState extends State<RouteListScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Column(
               children: [
-                TextField(
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: '路線名・事業者名で検索',
-                  ),
+                SearchField(
+                  hint: '路線名・事業者名で検索',
                   onChanged: (v) => setState(() => _query = v),
                 ),
                 const SizedBox(height: 8),
