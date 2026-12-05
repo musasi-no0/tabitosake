@@ -341,6 +341,10 @@ class RailGraph {
     return [...mainEnds, ...branches];
   }
 
+  /// 区間の両端に駅名があるか（廃線の多くは駅名を持たない）
+  bool hasStationNames(RailSegment s) =>
+      _names[s.from].isNotEmpty && _names[s.to].isNotEmpty;
+
   /// 節点の表示名。駅でない節点（分岐）は「○○付近の分岐」と、路線の中で一番近い駅を添える
   String nodeLabel(int node, RailRoute route) {
     if (_names[node].isNotEmpty) return _names[node];
