@@ -31,7 +31,7 @@ podman build -t appdev-data containers/data
    scripts/data.sh python tools/build_uea.py --tolerance 0.0002
    ```
    - 政令指定都市の区と東京23区を、UEA の市コード（例: 01100、13100）にまとめる
-   - 北方領土の6村は除外する（国勢調査の対象外）
+   - 北方領土の6村は除外する（国勢調査の対象外）。根室市の一部として入っている歯舞群島（納沙布岬より東の島）も同じ理由で除く
    - 境界のすき間でできる1ha未満の穴と1,000㎡未満の破片を消す
    - 隣どうしの境界がずれないよう、市町村全体をまとめて単純化する（`shapely.coverage_simplify`）
 3. ベクトルタイルを作る（アプリに同梱。約9MB）

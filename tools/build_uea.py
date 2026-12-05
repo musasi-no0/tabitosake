@@ -29,6 +29,10 @@ WORK = "data/work"
 BUILD = "data/build"
 # 北方領土の6村（色丹村・泊村・留夜別村・留別村・紗那村・蘂取村）。国勢調査・UEA の対象外
 NORTHERN_TERRITORIES = {"01695", "01696", "01697", "01698", "01699", "01700"}
+# 歯舞群島は根室市（01223）の一部として N03 に入っているが、北方領土で国勢調査の対象外なので除く。
+# 納沙布岬（東経 145.817 度）より東にある根室市の部分が歯舞群島（貝殻島は東経 145.85 度付近）
+NEMURO = "01223"
+HABOMAI_WEST_LON = 145.83
 
 
 def read_csv(name: str) -> list[dict]:
@@ -175,6 +179,9 @@ def main() -> int:
     n03 = gpd.read_file(os.path.join(WORK, "N03-21_210101.shp"), encoding="cp932")
     n03 = n03[n03["N03_007"].notna()].copy()  # 所属未定地を除く
     n03 = n03[~n03["N03_007"].isin(NORTHERN_TERRITORIES)]  # 国勢調査の対象外
+    habomai = (n03["N03_007"] == NEMURO) & (n03.geometry.representative_point().x > HABOMAI_WEST_LON)
+    print(f"歯舞群島として除く根室市の部分: {int(habomai.sum())}")
+    n03 = n03[~habomai]
     n03["code"] = [to_uea_code(c, known) for c in n03["N03_007"]]
     unmatched = sorted(set(n03.loc[n03["code"].isna(), "N03_007"]))
     if unmatched:
