@@ -36,6 +36,9 @@ class RecordsStore extends ChangeNotifier {
   final Map<String, AreaRecord> _areas = {};
   final Set<String> _ridden = {};
 
+  /// 乗車日（乗車済みの区間のうち、日付がわかっているものだけ。日付だけを持つ）
+  final Map<String, DateTime> _rideDates = {};
+
   /// 取り消し用: 直前の変更を元に戻す処理
   Future<void> Function()? _undo;
 
@@ -51,6 +54,9 @@ class RecordsStore extends ChangeNotifier {
   }
 
   bool isRidden(String segId) => _ridden.contains(segId);
+
+  /// 区間の乗車日（乗車済みでないか、日付がわからなければ null）
+  DateTime? rideDate(String segId) => _rideDates[segId];
 
   /// 一番上の段階ごとの area_id 一覧（地図の色分け用）
   Map<VisitStatus, List<String>> areasByTopStatus() {
@@ -83,9 +89,16 @@ class RecordsStore extends ChangeNotifier {
           ),
         ),
       );
+    final rides = await _db.select(_db.segmentRides).get();
     _ridden
       ..clear()
-      ..addAll((await _db.select(_db.segmentRides).get()).map((r) => r.segId));
+      ..addAll(rides.map((r) => r.segId));
+    _rideDates
+      ..clear()
+      ..addAll({
+        for (final r in rides)
+          if (r.riddenOn case final d?) r.segId: _dateOnly(d),
+      });
     // 段階は1つだけ持つ（2026-12-05 決定）。それ以前の記録や古いバックアップで複数の段階が
     // 付いているものは、一番上だけを残す（地図の色・統計は前から一番上で数えているので変わらない）
     final multi = {
@@ -357,27 +370,89 @@ class RecordsStore extends ChangeNotifier {
   }
 
   /// 区間をまとめて乗車済み／未乗にする
-  Future<void> setRidden(Iterable<String> segIds, bool ridden) async {
-    final changed = segIds
-        .where((id) => _ridden.contains(id) != ridden)
-        .toList();
-    if (changed.isEmpty) return;
-    _undo = () => setRidden(changed, !ridden);
-    ridden ? _ridden.addAll(changed) : _ridden.removeAll(changed);
+  /// 区間を乗車済みにする（[ridden] が false なら未乗に戻す）。
+  /// 乗車済みにするとき [on] を渡すと乗車日も付ける。すでに乗車済みでも乗車日がない区間には
+  /// 付けるが、乗車日がある区間は上書きしない（前に乗った日を消さないため）
+  Future<void> setRidden(
+    Iterable<String> segIds,
+    bool ridden, {
+    DateTime? on,
+  }) async {
+    final ids = segIds.toSet();
+    final date = on == null ? null : _dateOnly(on);
+    final next = <String, (bool, DateTime?)>{
+      for (final id in ids)
+        if (ridden)
+          if (!_ridden.contains(id))
+            id: (true, date)
+          else if (date != null && !_rideDates.containsKey(id))
+            id: (true, date),
+      if (!ridden)
+        for (final id in ids)
+          if (_ridden.contains(id)) id: (false, null),
+    };
+    await _applyRides(next);
+  }
+
+  /// 乗車済みの区間の乗車日を変える（null なら消す）。乗車済みでない区間は変えない
+  Future<void> setRideDate(Iterable<String> segIds, DateTime? date) async {
+    final d = date == null ? null : _dateOnly(date);
+    await _applyRides({
+      for (final id in segIds)
+        if (_ridden.contains(id) && _rideDates[id] != d) id: (true, d),
+    });
+  }
+
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  /// 乗車記録（乗車済みか・乗車日）をまとめて変える。元に戻すと、まとめて前の状態に戻る
+  Future<void> _applyRides(Map<String, (bool, DateTime?)> next) async {
+    if (next.isEmpty) return;
+    final before = {
+      for (final id in next.keys) id: (_ridden.contains(id), _rideDates[id]),
+    };
+    _undo = () => _applyRides(before);
+    for (final MapEntry(key: id, value: (ridden, date)) in next.entries) {
+      if (ridden) {
+        _ridden.add(id);
+      } else {
+        _ridden.remove(id);
+      }
+      if (ridden && date != null) {
+        _rideDates[id] = date;
+      } else {
+        _rideDates.remove(id);
+      }
+    }
     notifyListeners();
     final now = DateTime.now();
+    final add = [
+      for (final MapEntry(key: id, value: (ridden, date)) in next.entries)
+        if (ridden)
+          SegmentRidesCompanion.insert(
+            segId: id,
+            riddenOn: Value(date),
+            updatedAt: now,
+          ),
+    ];
+    final remove = [
+      for (final MapEntry(key: id, value: (ridden, _)) in next.entries)
+        if (!ridden) id,
+    ];
     await _db.transaction(() async {
-      if (ridden) {
+      if (add.isNotEmpty) {
         await _db.batch(
-          (b) => b.insertAll(_db.segmentRides, [
-            for (final id in changed)
-              SegmentRidesCompanion.insert(segId: id, updatedAt: now),
-          ], mode: InsertMode.insertOrReplace),
+          (b) => b.insertAll(
+            _db.segmentRides,
+            add,
+            mode: InsertMode.insertOrReplace,
+          ),
         );
-      } else {
+      }
+      if (remove.isNotEmpty) {
         await (_db.delete(
           _db.segmentRides,
-        )..where((t) => t.segId.isIn(changed))).go();
+        )..where((t) => t.segId.isIn(remove))).go();
       }
     });
   }

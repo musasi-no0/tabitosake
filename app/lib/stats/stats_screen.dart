@@ -185,7 +185,7 @@ class _StatsScreenState extends State<StatsScreen> {
   }
 }
 
-/// 鉄道の統計。事業者種別ごとの合計と、開くと路線ごとの乗車距離・比率
+/// 鉄道の統計。事業者種別ごとの合計と、開くと事業者ごとの合計・路線ごとの乗車距離・比率（S-5-3）
 class _RailStats extends StatelessWidget {
   const _RailStats({required this.graph, required this.ridden});
 
@@ -236,15 +236,43 @@ class _RailStats extends StatelessWidget {
     final d = routes.fold<double>(0, (a, r) => a + r.riddenKm(ridden));
     final tot = routes.fold<double>(0, (a, r) => a + r.km);
     final complete = routes.where((r) => r.isComplete(ridden)).length;
+    // 事業者ごとの合計（見出しに出す）
+    final opDone = <String, double>{}, opTotal = <String, double>{};
+    for (final r in routes) {
+      opDone[r.operator] = (opDone[r.operator] ?? 0) + r.riddenKm(ridden);
+      opTotal[r.operator] = (opTotal[r.operator] ?? 0) + r.km;
+    }
     final children = <Widget>[];
     String? op;
     for (final r in routes) {
       if (r.operator != op) {
-        op = r.operator;
+        final o = op = r.operator;
         children.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
-            child: Text(op, style: t.titleSmall),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        o,
+                        style: t.titleSmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(
+                      '${_km(opDone[o]!)} / ${_km(opTotal[o]!)} km'
+                      '（${_StatsScreenState._pct(opDone[o]!, opTotal[o]!)}）',
+                      style: t.titleSmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                _StatsScreenState._bar(opDone[o]! / opTotal[o]!, height: 4),
+              ],
+            ),
           ),
         );
       }
