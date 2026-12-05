@@ -124,6 +124,7 @@ class MapStyle {
         },
         {
           'id': areaHitLayer,
+          'layout': {'visibility': 'none'}, // 起動時は都道府県モード
           'type': 'fill',
           'source': 'uea',
           'source-layer': 'areas',
@@ -135,19 +136,19 @@ class MapStyle {
         for (final s in VisitStatus.values)
           {
             'id': areaLayerId(s),
+            'layout': {'visibility': 'none'}, // 起動時は都道府県モード
             'type': 'fill',
             'source': 'uea',
             'source-layer': 'areas',
             'filter': inFilter('area_id', areasByStatus[s] ?? const []),
             'paint': {'fill-color': cssColor(s.color), 'fill-opacity': 0.6},
           },
-        // 都道府県（都道府県モードだけで表示する。最初は都市圏モードなので隠しておく）
+        // 都道府県（都道府県モードだけで表示する。起動時は都道府県モード）
         {
           'id': prefHitLayer,
           'type': 'fill',
           'source': 'uea',
           'source-layer': 'prefectures',
-          'layout': {'visibility': 'none'},
           'paint': {
             'fill-color': cssColor(VisitStatus.unvisitedColor),
             'fill-opacity': 0.35,
@@ -159,7 +160,6 @@ class MapStyle {
             'type': 'fill',
             'source': 'uea',
             'source-layer': 'prefectures',
-            'layout': {'visibility': 'none'},
             'filter': inFilter('area_id', areasByStatus[s] ?? const []),
             'paint': {'fill-color': cssColor(s.color), 'fill-opacity': 0.6},
           },
@@ -173,6 +173,7 @@ class MapStyle {
         },
         {
           'id': areaLineLayer,
+          'layout': {'visibility': 'none'}, // 起動時は都道府県モード
           'type': 'line',
           'source': 'uea',
           'source-layer': 'areas',
@@ -194,7 +195,6 @@ class MapStyle {
           'type': 'line',
           'source': 'uea',
           'source-layer': 'prefectures',
-          'layout': {'visibility': 'none'},
           'paint': {
             'line-color': '#424242',
             'line-width': [

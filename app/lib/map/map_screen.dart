@@ -35,7 +35,9 @@ class MapScreen extends StatefulWidget {
 class _MapScreenState extends State<MapScreen> {
   MapLibreMapController? _controller;
   bool _styleLoaded = false;
-  MapMode _mode = MapMode.areas;
+
+  /// 起動時は都道府県（一般の旅行者がまず目指す単位。地図のスタイルも都道府県で始まる）
+  MapMode _mode = MapMode.prefectures;
   final RecordsStore _store = RecordsStore(AppDatabase());
   late RailGraph _graph;
   late AreaIndex _areas;
@@ -313,10 +315,24 @@ class _MapScreenState extends State<MapScreen> {
     final features = await c.queryRenderedFeatures(point, [
       prefs ? MapStyle.prefHitLayer : MapStyle.areaHitLayer,
     ], null);
-    if (features.isEmpty || !mounted) return;
-    final id = ((features.first as Map)['properties'] as Map)['area_id'];
-    final Region? region = prefs ? _prefs.byId[id] : _areas.byId[id];
-    if (region != null) await _openRegion(region);
+    if (!mounted) return;
+    // MapLibre は穴の開いた地域（例: 瑞穂・日高・毛呂山を囲む東京都市圏）でも、穴の中のタップを
+    // 当たりとして返すことがある。囲まれた地域は囲む地域より範囲が必ず小さいので、
+    // 当たった地域が複数あれば、範囲がいちばん小さいものを開く
+    final hits = <Region>[
+      for (final f in features)
+        if ((prefs ? _prefs.byId : _areas.byId)[((f as Map)['properties']
+                as Map)['area_id']]
+            case final Region r)
+          r,
+    ];
+    if (Perf.enabled) debugPrint('perf: region tap ${hits.map((r) => r.id)}');
+    if (hits.isEmpty) return;
+    double size(Region r) =>
+        (r.bounds.northeast.latitude - r.bounds.southwest.latitude) *
+        (r.bounds.northeast.longitude - r.bounds.southwest.longitude);
+    hits.sort((a, b) => size(a).compareTo(size(b)));
+    await _openRegion(hits.first);
   }
 
   Future<void> _openRegion(Region region) {
