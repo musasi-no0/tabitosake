@@ -7,6 +7,8 @@
   uea2020_areas.geojson          … 都市圏ポリゴン
   uea2020_municipalities.geojson … 市町村ポリゴン（都市圏に属さない市町村も含む）
   uea2020_members.csv            … 都市圏と構成市町村の対応
+  prefectures.geojson            … 都道府県ポリゴン（area_id は PREF:01〜PREF:47）
+  prefectures.json               … 都道府県の一覧（アプリの一覧・統計用。形は含めない）
 
 実行: scripts/data.sh python tools/build_uea.py [--tolerance 0.0005]
 """
@@ -114,6 +116,39 @@ def write_area_index(areas_wgs: gpd.GeoDataFrame, in_area: gpd.GeoDataFrame) -> 
         json.dump({"version": VERSION, "areas": rows}, f, ensure_ascii=False, separators=(",", ":"))
 
 
+def write_prefectures(muni: gpd.GeoDataFrame, pref_names: dict[str, str]) -> int:
+    """都道府県のポリゴンと一覧を書き出す。
+
+    単純化した後の市町村をまとめて作るので、都市圏・市町村の境界と県境がずれない。
+    area_id は PREF:01〜PREF:47（都道府県コード）。都道府県の記録は都市圏とは別に持つが、
+    アプリでは同じ記録の表に入れるので、都市圏の area_id（UEA2020:…）と同じ形にしている。
+    """
+    pref = muni.assign(pref=muni["code"].str[:2]).dissolve(by="pref").reset_index()[["pref", "geometry"]]
+    pref["geometry"] = clean(pref.geometry)
+    pref["area_id"] = "PREF:" + pref["pref"]
+    pref["name"] = [pref_names[c] for c in pref["pref"]]
+    label = pref.geometry.representative_point()
+    pref["label_lon"] = label.x.round(5)
+    pref["label_lat"] = label.y.round(5)
+    pref_wgs = finalize(pref[["area_id", "pref", "name", "label_lon", "label_lat", "geometry"]])
+    pref_wgs.to_file(os.path.join(BUILD, "prefectures.geojson"), driver="GeoJSON",
+                     layer_options={"RFC7946": "YES"})
+    # 地図を合わせる範囲は、離島の多くを除いて計算する（東京都に南鳥島・沖ノ鳥島まで入ると
+    # 太平洋ばかりが映る）。いちばん大きな部分の 5% 以上の面積がある部分だけを使う
+    parts_area = pref_wgs.to_crs(EQUAL_AREA).geometry
+    rows = []
+    for i, r in pref_wgs.sort_values("pref").iterrows():
+        parts = list(shapely.get_parts(r.geometry))
+        areas_m2 = [p.area for p in shapely.get_parts(parts_area[i])]
+        big = [p for p, a in zip(parts, areas_m2) if a >= max(areas_m2) * 0.05]
+        w, s_, e, n = shapely.MultiPolygon(big).bounds
+        rows.append({"area_id": r["area_id"], "code": r["pref"], "name": r["name"],
+                     "bbox": [round(v, 4) for v in (w, s_, e, n)]})
+    with open(os.path.join(BUILD, "prefectures.json"), "w", encoding="utf-8") as f:
+        json.dump({"prefectures": rows}, f, ensure_ascii=False, separators=(",", ":"))
+    return len(rows)
+
+
 def to_uea_code(code: str, known: set[str]) -> str | None:
     """N03 の市区町村コードを UEA の市町村コードに変換する。
 
@@ -145,6 +180,8 @@ def main() -> int:
     if unmatched:
         print(f"UEA に対応しない N03 コード: {unmatched}", file=sys.stderr)
         return 1
+    # 都道府県名（N03_001）。市町村コードの頭2桁が都道府県コード
+    pref_names = dict(zip(n03["N03_007"].str[:2], n03["N03_001"]))
     muni = n03.dissolve(by="code").reset_index()[["code", "geometry"]]
     muni["geometry"] = clean(muni.geometry)
     missing = known - set(muni["code"])
@@ -213,6 +250,11 @@ def main() -> int:
         for _, r in in_area.sort_values(["area_id", "code"]).iterrows():
             w.writerow([r["area_id"], r["code"], r["name"], int(r["is_center"])])
 
+    n_pref = write_prefectures(muni, pref_names)
+    if n_pref != 47:
+        print(f"都道府県が {n_pref} あります（47 のはず）", file=sys.stderr)
+        return 1
+
     def size(name: str) -> str:
         return f"{os.path.getsize(os.path.join(BUILD, name)) / 1e6:.1f}MB"
 
@@ -220,7 +262,8 @@ def main() -> int:
     print(f"都市圏: {len(areas)}（{areas['class'].value_counts().to_dict()}）")
     print(f"頂点数: {before:,} → {after:,}（tolerance={args.tolerance}）")
     print(f"出力: areas {size('uea2020_areas.geojson')}, "
-          f"municipalities {size('uea2020_municipalities.geojson')}")
+          f"municipalities {size('uea2020_municipalities.geojson')}, "
+          f"prefectures {size('prefectures.geojson')}")
     return 0
 
 

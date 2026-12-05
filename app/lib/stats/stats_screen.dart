@@ -5,19 +5,21 @@ import '../data/rail_graph.dart';
 import '../data/records.dart';
 import '../data/visit_status.dart';
 
-/// 統計（S-5-1 踏破率・段階別、S-5-2 都道府県別、乗りつぶし率）
+/// 統計（都道府県の踏破率、S-5-1 都市圏の踏破率・段階別、S-5-2 都道府県別、乗りつぶし率）
 ///
-/// 都市圏は「選んだレベル以上」の数で数える（例: 街歩き以上 = 街歩き・宿泊・居住）。
+/// 都道府県と都市圏は「選んだレベル以上」の数で数える（例: 街歩き以上 = 街歩き・宿泊・居住）。
 /// 通過まで含めると数が大きくなりすぎるため、基準を選べるようにしている。
 class StatsScreen extends StatefulWidget {
   const StatsScreen({
     super.key,
     required this.index,
+    required this.prefectures,
     required this.graph,
     required this.store,
   });
 
   final AreaIndex index;
+  final PrefectureIndex prefectures;
   final RailGraph graph;
   final RecordsStore store;
 
@@ -26,11 +28,32 @@ class StatsScreen extends StatefulWidget {
 }
 
 class _StatsScreenState extends State<StatsScreen> {
-  /// 数える基準のレベル（このレベル以上を数える）
+  /// 数える基準のレベル（このレベル以上を数える）。都道府県と都市圏で別に選ぶ
+  VisitStatus _prefLevel = VisitStatus.walked;
   VisitStatus _level = VisitStatus.walked;
 
-  static String _levelLabel(VisitStatus s) =>
-      s == VisitStatus.values.last ? s.label : '${s.label}以上';
+  static String _levelLabel(VisitStatus s, {bool prefecture = false}) {
+    final label = s.labelFor(prefecture: prefecture);
+    return s == VisitStatus.values.last ? label : '$label以上';
+  }
+
+  /// 数える段階を選ぶチップ
+  Widget _levelChips(
+    VisitStatus level,
+    void Function(VisitStatus) onSelected, {
+    bool prefecture = false,
+  }) => Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      for (final s in VisitStatus.values)
+        ChoiceChip(
+          label: Text(_levelLabel(s, prefecture: prefecture)),
+          selected: s == level,
+          onSelected: (_) => setState(() => onSelected(s)),
+        ),
+    ],
+  );
 
   static String _pct(num n, num d) =>
       d == 0 ? '-' : '${(n * 100 / d).toStringAsFixed(1)}%';
@@ -47,14 +70,31 @@ class _StatsScreenState extends State<StatsScreen> {
     final t = Theme.of(context).textTheme;
     final store = widget.store;
     final areas = widget.index.areas;
-    VisitStatus? top(AreaInfo a) => store.area(a.id).top;
-    bool counted(AreaInfo a) => (top(a)?.index ?? -1) >= _level.index;
+    final prefs = widget.prefectures.prefectures;
+    VisitStatus? top(Region a) => store.area(a.id).top;
+    bool counted(Region a) => (top(a)?.index ?? -1) >= _level.index;
+    bool prefCounted(Region a) => (top(a)?.index ?? -1) >= _prefLevel.index;
+    final prefN = prefs.where(prefCounted).length;
     final n = areas.where(counted).length;
-    final visited = areas.where((a) => top(a) != null).length;
-    final byStatus = {
-      for (final s in VisitStatus.values)
-        s: areas.where((a) => top(a) == s).length,
-    };
+
+    /// 段階別の内訳（一番上の段階で数える）
+    List<Widget> breakdown(List<Region> list, {bool prefecture = false}) => [
+      Text('段階別の内訳（一番上の段階で数える）', style: t.titleSmall),
+      const SizedBox(height: 4),
+      for (final s in VisitStatus.values.reversed)
+        _CountRow(
+          color: s.color,
+          label: s.labelFor(prefecture: prefecture),
+          count: list.where((a) => top(a) == s).length,
+          total: list.length,
+        ),
+      _CountRow(
+        color: VisitStatus.unvisitedColor,
+        label: VisitStatus.unvisitedLabel,
+        count: list.where((a) => top(a) == null).length,
+        total: list.length,
+      ),
+    ];
 
     // 都道府県別（中心都市の都道府県で1回だけ数える）
     final prefRows = <(String, int, int)>[];
@@ -75,19 +115,28 @@ class _StatsScreenState extends State<StatsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          section('都市圏'),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              for (final s in VisitStatus.values)
-                ChoiceChip(
-                  label: Text(_levelLabel(s)),
-                  selected: s == _level,
-                  onSelected: (_) => setState(() => _level = s),
-                ),
-            ],
+          section('都道府県'),
+          _levelChips(_prefLevel, (s) => _prefLevel = s, prefecture: true),
+          const SizedBox(height: 12),
+          Text(
+            '${_levelLabel(_prefLevel, prefecture: true)}　$prefN / ${prefs.length} 都道府県（${_pct(prefN, prefs.length)}）',
+            style: t.headlineSmall,
           ),
+          const SizedBox(height: 8),
+          _bar(prefN / prefs.length, color: _prefLevel.color, height: 8),
+          const SizedBox(height: 8),
+          for (final region in regionNames)
+            Builder(
+              builder: (_) {
+                final group = prefs.where((p) => p.region == region).toList();
+                final m = group.where(prefCounted).length;
+                return Text('$region: $m / ${group.length}');
+              },
+            ),
+          const SizedBox(height: 16),
+          ...breakdown(prefs, prefecture: true),
+          section('都市圏'),
+          _levelChips(_level, (s) => _level = s),
           const SizedBox(height: 12),
           Text(
             '${_levelLabel(_level)}　$n / ${areas.length} 都市圏（${_pct(n, areas.length)}）',
@@ -109,22 +158,8 @@ class _StatsScreenState extends State<StatsScreen> {
               },
             ),
           const SizedBox(height: 16),
-          Text('段階別の内訳（一番上の段階で数える）', style: t.titleSmall),
-          const SizedBox(height: 4),
-          for (final s in VisitStatus.values.reversed)
-            _CountRow(
-              color: s.color,
-              label: s.label,
-              count: byStatus[s]!,
-              total: areas.length,
-            ),
-          _CountRow(
-            color: VisitStatus.unvisitedColor,
-            label: VisitStatus.unvisitedLabel,
-            count: areas.length - visited,
-            total: areas.length,
-          ),
-          section('都道府県別（中心都市の所在地で集計）'),
+          ...breakdown(areas),
+          section('都市圏の都道府県別（中心都市の所在地で集計）'),
           Text('${_levelLabel(_level)}の都市圏の数', style: t.bodySmall),
           const SizedBox(height: 8),
           for (final (code, m, d) in prefRows)

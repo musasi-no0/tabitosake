@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/app/assets/data"
 mkdir -p "$DEST"
-for f in uea2020.pmtiles uea2020_areas.json rail.pmtiles rail_graph.json; do
+for f in uea2020.pmtiles uea2020_areas.json prefectures.json rail.pmtiles rail_graph.json; do
   cp -u "$ROOT/data/build/$f" "$DEST/$f"
 done
 ls -la "$DEST"

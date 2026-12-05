@@ -6,6 +6,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../areas/area_list_screen.dart';
+import '../areas/prefecture_list_screen.dart';
 import '../data/areas.dart';
 import '../data/asset_installer.dart';
 import '../data/database.dart';
@@ -19,7 +20,8 @@ import '../perf.dart';
 import 'map_style.dart';
 
 /// 地図のタップで何を選ぶか
-enum MapMode { areas, rail }
+/// 地図のモード。都道府県と都市圏は塗り分けを切り替え、同時には塗らない
+enum MapMode { prefectures, areas, rail }
 
 /// 都市圏と鉄道の地図。
 /// 都市圏モードでは都市圏をタップして踏破記録を、鉄道モードでは区間をタップして乗車記録を編集する。
@@ -37,6 +39,7 @@ class _MapScreenState extends State<MapScreen> {
   final RecordsStore _store = RecordsStore(AppDatabase());
   late RailGraph _graph;
   late AreaIndex _areas;
+  late PrefectureIndex _prefs;
   late final Future<String> _setup = _prepare();
 
   /// 初期表示の範囲（日本全体。南西諸島・小笠原は外れてよい）
@@ -57,6 +60,7 @@ class _MapScreenState extends State<MapScreen> {
     );
     _graph = await Perf.measure('RailGraph.load', RailGraph.load);
     _areas = await Perf.measure('AreaIndex.load', AreaIndex.load);
+    _prefs = await Perf.measure('PrefectureIndex.load', PrefectureIndex.load);
     await Perf.measure('store.load', _store.load);
     // 区間データの作り直しで区間IDが変わっていたら、乗車記録を今の区間に移す
     final migrated = await Perf.measure(
@@ -96,11 +100,11 @@ class _MapScreenState extends State<MapScreen> {
     final c = _controller;
     if (c == null || !_styleLoaded) return;
     final byStatus = _store.areasByTopStatus();
+    // 都道府県と都市圏の ID は形が違うので（PREF:13、UEA2020:13100）、同じ一覧をどちらにも使える
     for (final s in VisitStatus.values) {
-      await c.setLayerFilter(
-        MapStyle.areaLayerId(s),
-        MapStyle.inFilter('area_id', byStatus[s]!),
-      );
+      final filter = MapStyle.inFilter('area_id', byStatus[s]!);
+      await c.setLayerFilter(MapStyle.areaLayerId(s), filter);
+      await c.setLayerFilter(MapStyle.prefLayerId(s), filter);
     }
     await c.setLayerFilter(
       MapStyle.railRiddenLayer,
@@ -169,7 +173,7 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _onMapClick(Point<double> point) =>
-      _mode == MapMode.areas ? _onAreaClick(point) : _onRailClick(point);
+      _mode == MapMode.rail ? _onRailClick(point) : _onRegionClick(point);
 
   Future<void> _onRailClick(Point<double> point) async {
     final c = _controller;
@@ -283,73 +287,94 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
-  /// 鉄道モードでは都市圏の塗りを消し、背景地図を薄くして線を見やすくする（境界線は残す）
+  /// モードに合わせて層を出し分ける。都道府県モードは都道府県の塗りと境界、都市圏モードは都市圏の
+  /// 塗りと境界だけを出す。鉄道モードは塗りを消し、背景地図を薄くして線を見やすくする（都市圏の境界は残す）
   Future<void> _applyMode() async {
     final c = _controller;
     if (c == null || !_styleLoaded) return;
-    final visible = _mode == MapMode.areas;
+    final m = _mode;
+    final visible = <String, bool>{
+      for (final id in MapStyle.prefLayers) id: m == MapMode.prefectures,
+      for (final id in MapStyle.areaLayers) id: m == MapMode.areas,
+      MapStyle.areaLineLayer: m != MapMode.prefectures,
+      MapStyle.baseLayer: m != MapMode.rail,
+      MapStyle.baseDimLayer: m == MapMode.rail,
+    };
     // 1つずつ待つと切り替わりが遅く見えるので、まとめて送る
     await Future.wait([
-      for (final id in [
-        MapStyle.areaHitLayer,
-        ...VisitStatus.values.map(MapStyle.areaLayerId),
-        MapStyle.baseLayer,
-      ])
-        c.setLayerVisibility(id, visible),
-      c.setLayerVisibility(MapStyle.baseDimLayer, !visible),
+      for (final e in visible.entries) c.setLayerVisibility(e.key, e.value),
     ]);
   }
 
-  Future<void> _onAreaClick(Point<double> point) async {
+  Future<void> _onRegionClick(Point<double> point) async {
     final c = _controller;
     if (c == null) return;
+    final prefs = _mode == MapMode.prefectures;
     final features = await c.queryRenderedFeatures(point, [
-      MapStyle.areaHitLayer,
+      prefs ? MapStyle.prefHitLayer : MapStyle.areaHitLayer,
     ], null);
     if (features.isEmpty || !mounted) return;
     final id = ((features.first as Map)['properties'] as Map)['area_id'];
-    final area = _areas.byId[id];
-    if (area != null) await _openArea(area);
+    final Region? region = prefs ? _prefs.byId[id] : _areas.byId[id];
+    if (region != null) await _openRegion(region);
   }
 
-  Future<void> _openArea(AreaInfo area) => showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (_) => AreaSheet(area: area, store: _store),
-  );
+  Future<void> _openRegion(Region region) {
+    // 「元に戻す」は、このシートで変えたときだけ出す（前に別の所で変えたものを取り消させない）
+    _store.forgetUndo();
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => RegionSheet(region: region, store: _store),
+    );
+  }
 
   // ------------------------------------------------------------ メニュー
 
-  Future<void> _openAreaList() async {
-    final area = await Navigator.push<AreaInfo>(
+  Future<void> _openAreaList() => _openRegionList(
+    MapMode.areas,
+    (_) => AreaListScreen(index: _areas, store: _store),
+  );
+
+  Future<void> _openPrefectureList() => _openRegionList(
+    MapMode.prefectures,
+    (_) => PrefectureListScreen(index: _prefs, store: _store),
+  );
+
+  /// 一覧で選んだ地域に地図を合わせ、詳細を開く
+  Future<void> _openRegionList(MapMode mode, WidgetBuilder builder) async {
+    final region = await Navigator.push<Region>(
       context,
-      MaterialPageRoute(
-        builder: (_) => AreaListScreen(index: _areas, store: _store),
-      ),
+      MaterialPageRoute(builder: builder),
     );
-    if (area == null || !mounted) return;
+    if (region == null || !mounted) return;
     final bottom = MediaQuery.sizeOf(context).height * 0.4;
-    if (_mode != MapMode.areas) {
-      setState(() => _mode = MapMode.areas);
+    if (_mode != mode) {
+      setState(() => _mode = mode);
       await _applyMode();
     }
     await _controller?.animateCamera(
       CameraUpdate.newLatLngBounds(
-        area.bounds,
+        region.bounds,
         left: 80,
         top: 80,
         right: 80,
         bottom: bottom,
       ),
     );
-    if (mounted) await _openArea(area);
+    if (mounted) await _openRegion(region);
   }
 
   void _openStats() => Navigator.push(
     context,
     MaterialPageRoute(
-      builder: (_) => StatsScreen(index: _areas, graph: _graph, store: _store),
+      builder: (_) => StatsScreen(
+        index: _areas,
+        prefectures: _prefs,
+        graph: _graph,
+        store: _store,
+      ),
     ),
   );
 
@@ -516,7 +541,11 @@ class _MapScreenState extends State<MapScreen> {
               ),
               // 端末のステータスバー・ナビゲーションバーと重ならない位置に置く
               // （重なると上端のタップがシステム側に取られて反応が悪くなる）
-              Positioned(left: 8, top: safe.top + 8, child: const _Legend()),
+              Positioned(
+                left: 8,
+                top: safe.top + 8,
+                child: _Legend(mode: _mode),
+              ),
               Positioned(
                 right: 12,
                 top: safe.top + 8,
@@ -527,17 +556,14 @@ class _MapScreenState extends State<MapScreen> {
                         backgroundColor: Theme.of(context).colorScheme.surface,
                         minimumSize: const Size(0, 48),
                       ),
+                      // 3つ並べると幅が足りないので、アイコンは付けない
                       segments: const [
                         ButtonSegment(
-                          value: MapMode.areas,
-                          icon: Icon(Icons.location_city),
-                          label: Text('都市圏'),
+                          value: MapMode.prefectures,
+                          label: Text('都道府県'),
                         ),
-                        ButtonSegment(
-                          value: MapMode.rail,
-                          icon: Icon(Icons.train),
-                          label: Text('鉄道'),
-                        ),
+                        ButtonSegment(value: MapMode.areas, label: Text('都市圏')),
+                        ButtonSegment(value: MapMode.rail, label: Text('鉄道')),
                       ],
                       selected: {_mode},
                       onSelectionChanged: (v) {
@@ -555,19 +581,20 @@ class _MapScreenState extends State<MapScreen> {
               Positioned(
                 right: 16,
                 bottom: safe.bottom + 24,
-                child: _mode == MapMode.rail
-                    ? FloatingActionButton.extended(
-                        heroTag: 'routes',
-                        onPressed: _openRouteList,
-                        icon: const Icon(Icons.list),
-                        label: const Text('路線一覧'),
-                      )
-                    : FloatingActionButton.extended(
-                        heroTag: 'areas',
-                        onPressed: _openAreaList,
-                        icon: const Icon(Icons.list),
-                        label: const Text('都市圏一覧'),
-                      ),
+                child: FloatingActionButton.extended(
+                  heroTag: 'list',
+                  onPressed: switch (_mode) {
+                    MapMode.prefectures => _openPrefectureList,
+                    MapMode.areas => _openAreaList,
+                    MapMode.rail => _openRouteList,
+                  },
+                  icon: const Icon(Icons.list),
+                  label: Text(switch (_mode) {
+                    MapMode.prefectures => '都道府県一覧',
+                    MapMode.areas => '都市圏一覧',
+                    MapMode.rail => '路線一覧',
+                  }),
+                ),
               ),
             ],
           );
@@ -578,7 +605,10 @@ class _MapScreenState extends State<MapScreen> {
 }
 
 class _Legend extends StatelessWidget {
-  const _Legend();
+  const _Legend({required this.mode});
+
+  /// 都道府県モードでは段階の表示名が違う。鉄道モードでは地域を塗らないので、線の凡例だけを出す
+  final MapMode mode;
 
   @override
   Widget build(BuildContext context) {
@@ -599,9 +629,15 @@ class _Legend extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final s in VisitStatus.values.reversed) item(s.color, s.label),
-            item(VisitStatus.unvisitedColor, VisitStatus.unvisitedLabel),
-            const Divider(height: 8),
+            if (mode != MapMode.rail) ...[
+              for (final s in VisitStatus.values.reversed)
+                item(
+                  s.color,
+                  s.labelFor(prefecture: mode == MapMode.prefectures),
+                ),
+              item(VisitStatus.unvisitedColor, VisitStatus.unvisitedLabel),
+              const Divider(height: 8),
+            ],
             item(const Color(0xFFD62728), '乗車済み', line: true),
             item(const Color(0xFF1E88E5), '未乗', line: true),
             item(const Color(0xFF7E57C2), '廃線', line: true),
@@ -612,14 +648,15 @@ class _Legend extends StatelessWidget {
   }
 }
 
-/// 都市圏の詳細と踏破記録の編集
-class AreaSheet extends StatelessWidget {
-  const AreaSheet({super.key, required this.area, required this.store});
+/// 地域（都道府県・都市圏）の詳細と踏破記録の編集
+class RegionSheet extends StatelessWidget {
+  const RegionSheet({super.key, required this.region, required this.store});
 
-  final AreaInfo area;
+  final Region region;
   final RecordsStore store;
 
-  String get _areaId => area.id;
+  String get _areaId => region.id;
+  bool get _prefecture => region is PrefectureInfo;
 
   Future<void> _editMemo(BuildContext context) async {
     final controller = TextEditingController(text: store.area(_areaId).memo);
@@ -661,24 +698,24 @@ class AreaSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(area.displayName, style: t.headlineSmall),
+              Text(region.displayName, style: t.headlineSmall),
               const SizedBox(height: 4),
-              Text(
-                '${prefectureName(area.pref)}・${area.classLabel}・構成市町村 ${area.memberCount}',
-                style: t.bodyMedium,
-              ),
-              Text('中心都市: ${area.centerNames}', style: t.bodySmall),
+              Text(region.summary, style: t.bodyMedium),
+              if (region.detail case final detail?)
+                Text(detail, style: t.bodySmall),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  // 段階は1つだけ選ぶ。選んでいる段階をもう一度押すと未踏に戻る
                   for (final s in VisitStatus.values)
-                    FilterChip(
-                      label: Text(s.label),
-                      selected: rec.flags.contains(s),
+                    ChoiceChip(
+                      label: Text(s.labelFor(prefecture: _prefecture)),
+                      selected: rec.top == s,
                       selectedColor: s.color.withValues(alpha: 0.35),
-                      onSelected: (_) => store.toggleFlag(_areaId, s),
+                      onSelected: (_) =>
+                          store.setStatus(_areaId, rec.top == s ? null : s),
                     ),
                 ],
               ),
@@ -686,7 +723,7 @@ class AreaSheet extends StatelessWidget {
               Row(
                 children: [
                   Text(
-                    '地図の色: ${rec.top?.label ?? VisitStatus.unvisitedLabel}',
+                    '地図の色: ${rec.top?.labelFor(prefecture: _prefecture) ?? VisitStatus.unvisitedLabel}',
                     style: t.bodySmall,
                   ),
                   const Spacer(),

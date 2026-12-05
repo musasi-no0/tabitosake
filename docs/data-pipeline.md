@@ -40,8 +40,10 @@ podman build -t appdev-data containers/data
      -A "都市雇用圏: 東京大学CSIS / 行政区域: 国土数値情報（国土交通省）" \
      -Z3 -z10 --detect-shared-borders \
      -L areas:data/build/uea2020_areas.geojson \
-     -L municipalities:data/build/uea2020_municipalities.geojson
+     -L municipalities:data/build/uea2020_municipalities.geojson \
+     -L prefectures:data/build/prefectures.geojson
    ```
+   - `prefectures` 層は都道府県（`area_id` は `PREF:01`〜`PREF:47`）。単純化した後の市町村をまとめて作るので、都市圏・市町村の境界と県境がずれない。一覧は `prefectures.json`（地図を合わせる範囲 `bbox` は、いちばん大きな部分の 5% 未満の離島を除いて計算する）
    - 最大ズームは10。それより拡大したときはズーム10のデータを引き伸ばして表示する
 4. 鉄道の区間データを作る
    ```bash
