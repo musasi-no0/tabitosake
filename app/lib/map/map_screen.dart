@@ -144,6 +144,8 @@ class _MapScreenState extends State<MapScreen> {
   /// 閉じたとき、ほかのシートが開いていなければ強調を消す。
   Future<void> _showRailSheet(Widget child) async {
     _railSheet?.close();
+    // 「元に戻す」は、このシートで変えたときだけ出す（前のシートでの変更を取り消させない）
+    _store.forgetUndo();
     final sheet = _scaffoldKey.currentState!.showBottomSheet(
       (_) => child,
       showDragHandle: true,

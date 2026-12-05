@@ -167,6 +167,74 @@ void main() {
     expect(reloaded.area('UEA2020:13100').flags, {VisitStatus.stayed});
   });
 
+  group('乗車日', () {
+    late AppDatabase db;
+    late RecordsStore store;
+    const a = 'seg_00000000000a', b = 'seg_00000000000b';
+    const c = 'seg_00000000000c';
+    setUp(() async {
+      db = AppDatabase(NativeDatabase.memory());
+      store = RecordsStore(db);
+      await store.load();
+    });
+    tearDown(() => db.close());
+
+    test('乗車済みにするときに乗車日を付けられ、DB に残る（日付だけを持つ）', () async {
+      await store.setRidden([a, b], true, on: DateTime(2025, 8, 1, 15, 30));
+      expect(store.rideDate(a), DateTime(2025, 8, 1));
+      final reloaded = RecordsStore(db);
+      await reloaded.load();
+      expect(reloaded.rideDate(b), DateTime(2025, 8, 1));
+    });
+
+    test('乗車日のない乗車済みの区間には付け、乗車日がある区間は上書きしない', () async {
+      await store.setRidden([a], true); // 日付なし
+      await store.setRidden([b], true, on: DateTime(2020, 1, 1));
+      await store.setRidden([a, b, c], true, on: DateTime(2025, 8, 1));
+      expect(store.rideDate(a), DateTime(2025, 8, 1));
+      expect(store.rideDate(b), DateTime(2020, 1, 1));
+      expect(store.rideDate(c), DateTime(2025, 8, 1));
+    });
+
+    test('乗車日を変えたり消したりでき、元に戻せる', () async {
+      await store.setRidden([a], true, on: DateTime(2025, 8, 1));
+      await store.setRideDate([a], DateTime(2024, 5, 5));
+      expect(store.rideDate(a), DateTime(2024, 5, 5));
+      await store.undo();
+      expect(store.rideDate(a), DateTime(2025, 8, 1));
+      await store.setRideDate([a], null);
+      expect(store.rideDate(a), isNull);
+      expect(store.isRidden(a), isTrue);
+      // 乗車済みでない区間には付けない
+      await store.setRideDate([c], DateTime(2025, 8, 1));
+      expect(store.isRidden(c), isFalse);
+      expect(store.rideDate(c), isNull);
+    });
+
+    test('未乗に戻すと乗車日も消え、元に戻すと乗車日も戻る', () async {
+      await store.setRidden([a, b], true, on: DateTime(2025, 8, 1));
+      await store.setRidden([a, b], false);
+      expect(store.rideDate(a), isNull);
+      await store.undo();
+      expect(store.isRidden(a), isTrue);
+      expect(store.rideDate(a), DateTime(2025, 8, 1));
+    });
+
+    test('乗車日は書き出しと読み込みで元どおりになる', () async {
+      await store.setRidden([a], true, on: DateTime(2025, 8, 1));
+      await store.setRidden([b], true);
+      final json = await store.exportJson(_data);
+      final db2 = AppDatabase(NativeDatabase.memory());
+      addTearDown(db2.close);
+      final dst = RecordsStore(db2);
+      await dst.load();
+      await dst.importJson(json, _check);
+      expect(dst.rideDate(a), DateTime(2025, 8, 1));
+      expect(dst.isRidden(b), isTrue);
+      expect(dst.rideDate(b), isNull);
+    });
+  });
+
   test('バックアップの書き出しと読み込みで記録が元どおりになる', () async {
     final db1 = AppDatabase(NativeDatabase.memory());
     final src = await _seeded(db1);
