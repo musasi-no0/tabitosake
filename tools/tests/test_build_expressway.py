@@ -62,15 +62,18 @@ def test_名前のない区間は隣から補い_短い切れ端は両隣に合�
     assert [p["osm_from"] for p in ps][:3] == ["osm", "neighbor", "neighbor"]
 
 
-def test_同じ道を重ねて持つ区間は1つにまとめ_両方の路線に属する():
-    a = dict(piece("S1", "第一東海", "x", "y", "東名"), route="東名高速道路", road_type=1, opened=1969)
-    b = dict(piece("S2", "中央西宮線", "y", "x", "東名"), route="名神高速道路", road_type=1, opened=1965)
-    c = dict(piece("S3", "別", "x", "y", "別"), route="別", road_type=3, opened=2000)
+def test_同じ道を重ねて持つ区間は1つにまとめ_名前の確かな路線だけに属する():
+    a = dict(piece("S1", "中国縦貫", "x", "y", "中国道"), route="中国自動車道", name_from="osm",
+             road_type=1, opened=1975)
+    b = dict(piece("S0", "岡山米子線", "y", "x", None), route="米子自動車道", name_from="neighbor",
+             road_type=1, opened=1990)  # JCT 間で中国道と重なる。名前は隣から補った
+    c = dict(piece("S3", "別", "x", "y", "別"), route="別", name_from="osm", road_type=3, opened=2000)
     c["geometry"] = LineString([(0, 500), (2000, 500)])  # 同じ節点の間でも形が違えば別の道
     out, merged = bx.merge_same_roads([a, b, c])
     assert len(out) == 2 and len(merged) == 1
-    assert out[0]["routes"] == ["名神高速道路", "東名高速道路"]
-    assert out[0]["opened"] == 1965
+    assert out[0]["routes"] == ["中国自動車道"] and out[0]["legal_names"] == ["中国縦貫"]
+    assert out[0]["rel_id"] == "S0"  # 区間IDの元は関係IDの順で決める（変わらないように）
+    assert out[0]["opened"] == 1975
 
 
 def test_分かれた区間の記録は両方に引き継ぐ(tmp_path):
@@ -83,3 +86,66 @@ def test_分かれた区間の記録は両方に引き継ぐ(tmp_path):
                            crs=CRS)
     table = update_retired(cur, prev_path, str(tmp_path / "retired.geojson"), "v2", ["route"], 30, 20)
     assert [h[0] for h in table["old"]] == ["n1", "n2"]
+
+
+def test_国道番号は通称にせず_refから国道番号を取る():
+    assert bx._osm_name("豊富バイパス;国道40号") == "豊富バイパス"
+    assert bx._osm_name("国道40号") is None
+    assert bx._national_numbers("E5;40") == (40,)
+    assert bx._national_numbers("40;232") == (40, 232)
+    assert bx._national_numbers("E1") == ()
+
+
+def test_他の法定路線の通称は消す():
+    def p(legal, name, length, na=None, nb=None):
+        na, nb = na or f"{legal}{name}{length}a", nb or f"{legal}{name}{length}b"  # 重ならない区間は別の節点
+        return dict(piece("S", legal, na, nb, name, length), na_name=na, nb_name=nb)
+    ps = [p("第一東海", "東名", 5000),
+          p("首都高3号", "首都高3号", 5000),
+          p("首都高3号", "東名", 200),           # 首都高の端で東名の名前を拾った → 消す
+          p("近畿名阪", "近畿道", 5000),
+          p("近畿紀勢", "阪和道", 5000),
+          p("近畿名阪", "阪和道", 1000),         # JCT の先の阪和道の名前を拾った → 消す
+          p("宇佐別府道路", "宇佐別府道路", 1000),
+          p("宇佐道路", "宇佐別府道路", 5000),    # 法定路線名と同じ名前は消さない
+          p("尾道松江線", "山陰道", 3000, "j1", "j2"),
+          p("山陰道", "山陰道", 3000, "j2", "j1"),   # 重なり区間は自分の通称の判定に数えない
+          p("山陰道", "山陰道", 5000)]
+    rejected = bx.reject_foreign_names(ps)
+    assert sorted(r[3] for r in rejected) == ["山陰道", "東名", "阪和道"]
+    assert ps[2]["osm_name"] is None and ps[5]["osm_name"] is None and ps[8]["osm_name"] is None
+    assert ps[6]["osm_name"] == "宇佐別府道路" and ps[9]["osm_name"] == "山陰道"
+
+
+def test_名前が割れたら_まっすぐ続く隣の名前で補う():
+    ps = [piece("S", "東関東", "a", "b", "東関東道"),
+          piece("S", "東関東", "b", "c", None, 300)]
+    ps[0]["geometry"] = LineString([(-2000, 0), (0, 0)])      # b でまっすぐ続く
+    ps[1]["geometry"] = LineString([(0, 0), (300, 0)])
+    ps.append(piece("S", "東関東", "b", "x", "外環道"))
+    ps[2]["geometry"] = LineString([(0, 0), (0, 2000)])       # b で直角に分かれる
+    bx.fill_names(ps)
+    assert ps[1]["osm_name"] == "東関東道"
+
+
+def test_区間の指定は法定路線名と両端の名前で当てる_順は問わない():
+    ps = [dict(piece("S", "鹿児島線", "j1", "j2", "長崎道"), na_name="鳥栖", nb_name="鳥栖JCT",
+               osm_from="osm", national=()),
+          dict(piece("S", "鹿児島線", "j2", "j3", "九州道"), na_name="鳥栖JCT", nb_name="久留米",
+               osm_from="osm", national=())]
+    ov = {"by_section": {"鹿児島線:鳥栖JCT〜鳥栖": {"name": "九州道", "national": [3], "reason": "テスト"}}}
+    warnings = []
+    bx.apply_overrides(ps, ov, warnings)
+    assert [p["route"] for p in ps] == ["九州道", "九州道"]
+    assert ps[0]["name_from"] == "overrides" and ps[0]["national"] == (3,)
+    assert ps[1]["name_from"] == "osm" and not warnings
+
+
+def test_重なる法定路線のどれの通称でもない名前でそろっていれば_その名前にする():
+    a = dict(piece("S1", "伊勢線", "x", "y", None), route="名古屋第二環状", name_from="neighbor",
+             rejected_name="伊勢湾岸道", road_type=1, opened=2002)
+    b = dict(piece("S2", "名古屋神戸線", "y", "x", None), route="新名神", name_from="neighbor",
+             rejected_name="伊勢湾岸道", road_type=1, opened=2002)
+    out, merged = bx.merge_same_roads([a, b])
+    assert out[0]["routes"] == ["伊勢湾岸道"] and out[0]["legal_names"] == ["伊勢線", "名古屋神戸線"]
+    assert len(merged) == 1

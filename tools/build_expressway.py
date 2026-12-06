@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 
@@ -60,6 +61,8 @@ NAME_NEAR_M = 60        # 点からこの距離以内の OSM の線の名前を�
 NAME_MAX_ANGLE = 30     # 向きの差がこの角度（度）以内の線だけを数える（交差・立体交差する道路を拾わない）
 NAME_MIN_SHARE = 0.5    # 名前が分かった点のうち、この割合以上を占める名前を通称にする
 SMOOTH_MAX_M = 1000     # これより短い区間の通称が両隣と違えば、両隣に合わせる（JCT 付近で隣の路線の名前を拾うため）
+STRAIGHT_SAMPLE_M = 200  # 区間がまっすぐ続くかを、端からこの距離の向きで見る
+OWN_NAME_M = 2000       # 法定路線の区間にこの延長以上付いた名前を、その法定路線の通称とみなす
 SAME_ROAD_M = 30        # 同じ節点の間で形がこの距離（ハウスドルフ距離）以内の区間は、同じ道として1つにまとめる
 SHORT_SEGMENT_M = 30    # これより短い区間は報告する（接合部の位置のずれでできる切れ端）
 TOTAL_TOLERANCE = 0.005  # 区間の延長の合計と N06 の延長の合計の差の許容（割合）
@@ -77,6 +80,7 @@ ROAD_TYPES = {
     6: "その他の道路",
 }
 # 接合部区分コード
+NATIONAL_ROAD_TYPES = {2, 3}  # 国道番号を付ける路線種別（一般国道の自動車専用道路）
 JOINT_KINDS = {1: "IC", 2: "SIC", 3: "JCT", 4: "その他"}
 
 GEOD = Geod(ellps="GRS80")
@@ -216,14 +220,38 @@ def assign_nodes(pieces: list[dict], jnt: gpd.GeoDataFrame) -> None:
 
 # ---------------------------------------------------------------- 通称
 
-def read_osm_names() -> gpd.GeoDataFrame:
-    """OSM の高速道路の線のうち、名前があるもの（motorway と、motorroad=yes の trunk）。"""
+NATIONAL_NAME = re.compile(r"^国道\d+号$")
+
+
+def _osm_name(v) -> str | None:
+    """OSM の name から通称を取る（";" で並んでいれば、国道番号でない最初の名前）"""
+    if not isinstance(v, str):
+        return None
+    for n in (x.strip() for x in v.split(";")):
+        if n and not NATIONAL_NAME.match(n):
+            return n
+    return None
+
+
+def _national_numbers(ref) -> tuple[int, ...]:
+    """OSM の ref から国道番号を取る（"E5;40" → (40,)。E で始まるのは高速道路ナンバリング）"""
+    if not isinstance(ref, str):
+        return ()
+    return tuple(sorted({int(x) for x in (y.strip() for y in ref.split(";")) if x.isdigit()}))
+
+
+def read_osm() -> gpd.GeoDataFrame:
+    """OSM の高速道路・国道の線（motorway と trunk）。
+
+    name: 通称（motorway と motorroad=yes の trunk だけ。「国道40号」のような国道番号は通称にしない）
+    national: 国道番号（trunk と、国道の自動車専用道路が motorway になっている所の ref から）
+    """
     g = gpd.read_file(OSM)
-    keep = g["name"].notna() & (
-        (g["highway"] == "motorway") | ((g["highway"] == "trunk") & (g.get("motorroad") == "yes")))
-    g = g.loc[keep, ["name", "geometry"]].to_crs(METRIC)
-    g["name"] = g["name"].str.split(";").str[0].str.strip()
-    return g
+    g = g[g["highway"].isin(["motorway", "trunk"])].copy()
+    roadlike = (g["highway"] == "motorway") | (g.get("motorroad") == "yes")
+    g["name"] = [(_osm_name(n) if r else None) for n, r in zip(g["name"], roadlike)]
+    g["national"] = [_national_numbers(r) for r in g["ref"]]
+    return g[["name", "national", "geometry"]].to_crs(METRIC)
 
 
 def _bearing(line: LineString, d: float) -> float:
@@ -242,27 +270,37 @@ def common_names(pieces: list[dict], osm: gpd.GeoDataFrame) -> None:
     """区間の上に点を取り、近くの OSM の線の名前の多数決で通称を決める（決まらなければ None）。
 
     点ごとに、NAME_NEAR_M 以内で向きがそろっている一番近い線の名前を1票とする。
+    国道番号（national）も同じように、向きがそろっている一番近い線の ref の多数決で決める。
     """
     geoms = osm.geometry.values
     tree = shapely.STRtree(geoms)
     names = osm["name"].values
+    nationals = osm["national"].values
+    named = np.array([isinstance(n, str) for n in names])
+
+    def nearest(cand, pt, bearing, ok) -> int | None:
+        for oi in sorted((i for i in cand if ok[i]), key=lambda i: geoms[i].distance(pt)):
+            g = geoms[oi]
+            if _angle_diff(_bearing(g, g.project(pt)), bearing) <= NAME_MAX_ANGLE:
+                return oi
+        return None
+    every = np.ones(len(geoms), dtype=bool)
     for p in pieces:
         ln = p["geometry"]
         n = max(2, min(200, int(ln.length // NAME_SAMPLE_M)))
         votes = Counter()
+        nat_votes = Counter()
         for t in np.linspace(0.02, 0.98, n):
             d = t * ln.length
             pt = ln.interpolate(d)
             bearing = _bearing(ln, d)
             cand = tree.query(pt, predicate="dwithin", distance=NAME_NEAR_M)
-            best = None
-            for oi in sorted(cand, key=lambda i: geoms[i].distance(pt)):
-                g = geoms[oi]
-                if _angle_diff(_bearing(g, g.project(pt)), bearing) <= NAME_MAX_ANGLE:
-                    best = oi
-                    break
+            best = nearest(cand, pt, bearing, named)
             if best is not None:
                 votes[names[best]] += 1
+            best = nearest(cand, pt, bearing, every)
+            if best is not None:
+                nat_votes[nationals[best]] += 1
         p["osm_name"] = None
         p["name_share"] = 0.0
         if votes:
@@ -270,6 +308,41 @@ def common_names(pieces: list[dict], osm: gpd.GeoDataFrame) -> None:
             p["name_share"] = round(c / n, 2)
             if c / sum(votes.values()) >= NAME_MIN_SHARE:
                 p["osm_name"] = name
+        p["national"] = ()
+        if p["road_type"] in NATIONAL_ROAD_TYPES and nat_votes:
+            nat, c = nat_votes.most_common(1)[0]
+            if c / sum(nat_votes.values()) >= NAME_MIN_SHARE:
+                p["national"] = nat
+
+
+def reject_foreign_names(pieces: list[dict]) -> list[tuple]:
+    """他の法定路線の通称を拾った区間の名前を消す（JCT でつながる路線の名前を拾うため）。
+
+    ある法定路線の区間に付いた名前の延長の合計が OWN_NAME_M 以上なら、その名前はその法定路線の
+    通称とみなす。数えるのは、他の法定路線と重ねて持っていない区間だけ（重なりは JCT の間の
+    短い所に多く、そこでは相手の路線の名前が付くため）。
+    他の法定路線の通称なのに自分の法定路線の通称でない名前は消し、あとで fill_names が同じ
+    法定路線の隣から補う。法定路線名と同じ名前は消さない。
+    返り値: 消した (法定路線名, 起点, 終点, 名前, m) の一覧
+    """
+    overlapped = {i for g in overlap_groups(pieces) if len(g) > 1 for i in g}
+    total: dict[tuple[str, str], float] = defaultdict(float)
+    for k, p in enumerate(pieces):
+        if p["osm_name"] and k not in overlapped:
+            total[(p["legal_name"], p["osm_name"])] += p["geometry"].length
+    owners: dict[str, set[str]] = defaultdict(set)
+    for (legal, name), m in total.items():
+        if m >= OWN_NAME_M:
+            owners[name].add(legal)
+    rejected = []
+    for p in pieces:
+        name = p["osm_name"]
+        if (not name or not owners[name] or p["legal_name"] in owners[name]
+                or name == p["legal_name"].replace("　", " ")):
+            continue
+        rejected.append((p["legal_name"], p.get("na_name"), p.get("nb_name"), name, p["geometry"].length))
+        p["osm_name"], p["rejected_name"] = None, name
+    return rejected
 
 
 def _neighbors(pieces: list[dict]) -> list[tuple[list[int], list[int]]]:
@@ -282,6 +355,25 @@ def _neighbors(pieces: list[dict]) -> list[tuple[list[int], list[int]]]:
     def same(k: int, key: str) -> list[int]:
         return [i for i in at[key] if i != k and pieces[i]["legal_name"] == pieces[k]["legal_name"]]
     return [(same(k, p["na"]), same(k, p["nb"])) for k, p in enumerate(pieces)]
+
+
+def _end_bearing(p: dict, node: str) -> float:
+    """区間の端 node での、区間の内側へ向かう向き（度、0〜360）"""
+    ln = p["geometry"]
+    d = min(STRAIGHT_SAMPLE_M, ln.length)
+    a, b = (ln.interpolate(0), ln.interpolate(d)) if p["na"] == node else (
+        ln.interpolate(ln.length), ln.interpolate(ln.length - d))
+    return np.degrees(np.arctan2(b.y - a.y, b.x - a.x)) % 360
+
+
+def _straight(p: dict, q: dict) -> bool:
+    """区間 p と q が、共有する端でまっすぐ続いているか（向きがほぼ反対）"""
+    shared = {p["na"], p["nb"]} & {q["na"], q["nb"]}
+    for node in shared:
+        diff = abs(_end_bearing(p, node) - _end_bearing(q, node)) % 360
+        if abs(180 - diff) <= NAME_MAX_ANGLE:
+            return True
+    return False
 
 
 def fill_names(pieces: list[dict]) -> None:
@@ -304,6 +396,9 @@ def fill_names(pieces: list[dict]) -> None:
             # 長い隣があれば、その名前だけを見る（短い隣は JCT 付近で名前を取り違えていることがある）
             long_ = [i for i in named if pieces[i]["geometry"].length >= SMOOTH_MAX_M]
             names = {pieces[i]["osm_name"] for i in (long_ or named)}
+            if len(names) > 1:
+                # 名前が割れたら、まっすぐ続く隣の名前にする（JCT で分かれる路線の名前を取らない）
+                names = {pieces[i]["osm_name"] for i in (long_ or named) if _straight(p, pieces[i])}
             if len(names) == 1:
                 p["osm_name"], p["osm_from"] = names.pop(), "neighbor"
                 changed = True
@@ -316,52 +411,91 @@ def fill_names(pieces: list[dict]) -> None:
             p["osm_name"], p["osm_from"] = names.pop(), "neighbor"
 
 
-def merge_same_roads(pieces: list[dict]) -> tuple[list[dict], list[dict]]:
-    """N06 で複数の路線が同じ道を重ねて持っている所（小牧〜小牧JCT など）を1つの区間にまとめる。
-
-    まとめた区間は、それぞれの通称（routes）と法定路線名（legal_names）をすべて持つ。
-    返り値: (区間, まとめて消した区間)
-    """
-    groups: dict[frozenset, list[int]] = defaultdict(list)
+def overlap_groups(pieces: list[dict]) -> list[list[int]]:
+    """同じ節点の間で形がほぼ同じ区間の組（N06 で複数の法定路線が同じ道を重ねて持つ所）。1つだけの組も含む。"""
+    by_ends: dict[frozenset, list[int]] = defaultdict(list)
     for k, p in enumerate(pieces):
-        groups[frozenset((p["na"], p["nb"]))].append(k)
-    out: list[dict] = []
-    merged: list[dict] = []
+        by_ends[frozenset((p["na"], p["nb"]))].append(k)
+    groups: list[list[int]] = []
     done: set[int] = set()
     for k, p in enumerate(pieces):
         if k in done:
             continue
-        same = [i for i in groups[frozenset((p["na"], p["nb"]))]
+        same = [i for i in by_ends[frozenset((p["na"], p["nb"]))]
                 if i not in done and pieces[i]["geometry"].hausdorff_distance(p["geometry"]) <= SAME_ROAD_M]
         done.update(same)
+        groups.append(same)
+    return groups
+
+
+NAME_RANK = {"overrides": 0, "osm": 1, "neighbor": 2, "n06": 3}
+
+
+def merge_same_roads(pieces: list[dict]) -> tuple[list[dict], list[dict]]:
+    """N06 で複数の法定路線が同じ道を重ねて持っている所（落合JCT〜北房JCT など）を1つの区間にまとめる。
+
+    通称は、名前の確かな区間（overrides > OSM の名前がそのまま付いた区間 > 隣から補った区間）のものにし、
+    法定路線名はその通称が付いた区間のものだけを持つ（JCT でつながる路線を混ぜない）。
+    区間IDが変わらないよう、ID の元にする区間は関係IDの順で決める。
+    返り値: (区間, まとめて消した区間)
+    """
+    out: list[dict] = []
+    merged: list[dict] = []
+    for same in overlap_groups(pieces):
         members = sorted((pieces[i] for i in same), key=lambda q: q["rel_id"])
+        main = min(members, key=lambda q: (NAME_RANK[q["name_from"]], q["rel_id"]))
+        raw = {q.get("rejected_name") for q in members}
+        if len(members) > 1 and NAME_RANK[main["name_from"]] > NAME_RANK["osm"] and len(raw) == 1 and None not in raw:
+            # どの法定路線の通称でもない名前で一致している（伊勢湾岸道の飛島〜四日市JCT は、重なる2つの
+            # 法定路線のどちらでもなく第二東海自動車道の通称）。OSM の名前に戻し、両方の法定路線を持つ
+            main = dict(main, route=raw.pop(), name_from="osm")
+            members = [dict(q, route=main["route"]) for q in members]
+        keep = [q for q in members if q["route"] == main["route"]]
         base = dict(members[0])
-        base["routes"] = sorted({q["route"] for q in members})
-        base["legal_names"] = sorted({q["legal_name"] for q in members})
-        base["road_type"] = min(q["road_type"] for q in members)
-        base["opened"] = min(q["opened"] for q in members)
+        for k in ("route", "name_from", "osm_name", "osm_from", "legal_name"):
+            base[k] = main.get(k)
+        base["routes"] = [main["route"]]
+        base["legal_names"] = sorted({q["legal_name"] for q in keep})
+        base["road_type"] = min(q["road_type"] for q in keep)
+        base["opened"] = min(q["opened"] for q in keep)
+        base["national"] = tuple(sorted({n for q in keep for n in q.get("national", ())}))
         out.append(base)
-        merged += members[1:]
+        merged += [dict(q, merged_into=main["route"]) for q in members if q["rel_id"] != main["rel_id"]]
     return out, merged
 
 
 def apply_overrides(pieces: list[dict], ov: dict, warnings: list[str]) -> None:
-    """通称を決める: 区間の指定 > 法定路線名の指定 > OSM の名前 > 法定路線名。"""
-    by_legal = {k: v["name"] for k, v in ov.get("by_legal_name", {}).items()}
-    by_rel = {k: v["name"] for k, v in ov.get("by_rel_id", {}).items()}
+    """通称と国道番号を決める: 指定（overrides）> OSM > 法定路線名（国道番号はなし）。
+
+    指定は {"name": 通称, "national": [国道番号, ...], "reason": 理由} で、name と national は片方だけでもよい。
+    指定の単位は広い順に by_legal_name（法定路線名）、by_rel_id（N06 の路線のID）、
+    by_section（"法定路線名:起点〜終点"。起点・終点は IC・JCT の名前で、順は問わない）。狭い指定が勝つ。
+    """
+    by_legal = ov.get("by_legal_name", {})
+    by_rel = ov.get("by_rel_id", {})
+    by_section = {}
+    for k, v in ov.get("by_section", {}).items():
+        legal, _, ends = k.partition(":")
+        by_section[(legal, frozenset(ends.split("〜")))] = (k, v)
     used = set()
     for p in pieces:
-        if p["rel_id"] in by_rel:
-            p["route"], p["name_from"] = by_rel[p["rel_id"]], "overrides"
-            used.add(p["rel_id"])
-        elif p["legal_name"] in by_legal:
-            p["route"], p["name_from"] = by_legal[p["legal_name"]], "overrides"
-            used.add(p["legal_name"])
+        spec = {}
+        sec_key = (p["legal_name"], frozenset((p["na_name"] or "", p["nb_name"] or "")))
+        sec = {by_section[sec_key][0]: by_section[sec_key][1]} if sec_key in by_section else {}
+        for key, table in ((p["legal_name"], by_legal), (p["rel_id"], by_rel),
+                           (next(iter(sec), None), sec)):
+            if key in table:
+                spec.update({k: v for k, v in table[key].items() if k in ("name", "national")})
+                used.add(key)
+        if "name" in spec:
+            p["route"], p["name_from"] = spec["name"], "overrides"
         elif p["osm_name"]:
             p["route"], p["name_from"] = p["osm_name"], p["osm_from"]
         else:
             p["route"], p["name_from"] = p["legal_name"].replace("　", " "), "n06"
-    for k in [*by_legal, *by_rel]:
+        if "national" in spec:
+            p["national"] = tuple(sorted(spec["national"]))
+    for k in [*by_legal, *by_rel, *ov.get("by_section", {})]:
         if k not in used:
             warnings.append(f"overrides の「{k}」に当たる区間がない（N06 の更新で名前・IDが変わった可能性）")
 
@@ -380,7 +514,11 @@ def build(warnings: list[str]):
     merge_joints(jnt)
     pieces = split_sections(sec, jnt, warnings)
     assign_nodes(pieces, jnt)
-    common_names(pieces, read_osm_names())
+    jname = dict(zip("J:" + jnt["rel_id"], jnt["name"]))  # 節点のキーは代表の接合部の関係ID
+    for p in pieces:
+        p["na_name"], p["nb_name"] = jname.get(p["na"]), jname.get(p["nb"])
+    common_names(pieces, read_osm())
+    rejected = reject_foreign_names(pieces)
     fill_names(pieces)
     apply_overrides(pieces, read_overrides(), warnings)
     pieces, merged = merge_same_roads(pieces)
@@ -393,13 +531,14 @@ def build(warnings: list[str]):
     segs = gpd.GeoDataFrame(pieces, geometry="geometry", crs=METRIC)
     wgs = segs.to_crs(4326)
     segs["length_km"] = [round(geod_km(g), 3) for g in wgs.geometry]
-    jname = dict(zip("J:" + jnt["rel_id"], jnt["name"]))  # 節点のキーは代表の接合部の関係ID
     segs["from_name"] = segs["na"].map(jname)
     segs["to_name"] = segs["nb"].map(jname)
     segs["route"] = segs["routes"].str[0]  # 代表の通称（引き継ぎの照合に使う）
     merged_km = sum(geod_km(g) for g in gpd.GeoSeries([m["geometry"] for m in merged], crs=METRIC).to_crs(4326))
     segs.attrs["merged_km"] = merged_km
-    segs.attrs["merged"] = [(m["legal_name"], m["route"], jname.get(m["na"]), jname.get(m["nb"])) for m in merged]
+    segs.attrs["rejected"] = rejected
+    segs.attrs["merged"] = [(m["legal_name"], m["merged_into"], jname.get(m["na"]), jname.get(m["nb"]))
+                            for m in merged]
     return sec, jnt, segs
 
 
@@ -410,9 +549,10 @@ def by_route(segs: gpd.GeoDataFrame) -> pd.DataFrame:
 
 def write_outputs(sec, jnt, segs, version, versions, retired, osm_date) -> None:
     os.makedirs(BUILD, exist_ok=True)
-    cols = ["seg_id", "route", "routes", "legal_names", "road_type", "opened", "from_name", "to_name",
-            "length_km", "source", "rel_id"]
+    cols = ["seg_id", "route", "routes", "legal_names", "national", "road_type", "opened", "from_name",
+            "to_name", "length_km", "source", "rel_id"]
     out = segs[cols + ["geometry"]].sort_values("seg_id").to_crs(4326)
+    out["national"] = [";".join(map(str, n)) or None for n in out["national"]]
     out["routes"] = out["routes"].str.join(";")
     out["legal_names"] = out["legal_names"].str.join(";")
     out["geometry"] = shapely.set_precision(out.geometry.values, 1e-5)
@@ -426,8 +566,9 @@ def write_outputs(sec, jnt, segs, version, versions, retired, osm_date) -> None:
     # アプリ用の路線網（形式は鉄道の rail_graph.json に合わせる）
     #   routes:   [[通称, 法定路線名（"・" つなぎ）, 一番小さい路線種別コード], ...]
     #   nodes:    [[名前（接合部でなければ ""）, 種類（IC/SIC/JCT/その他/""）, 経度, 緯度], ...]
-    #   segments: [[seg_id, [路線の番号, ...], 始点の番号, 終点の番号, km], ...]
-    #             （複数の路線が同じ道を通る所は、1つの区間が複数の路線に属する）
+    #   segments: [[seg_id, [路線の番号, ...], 始点の番号, 終点の番号, km, [国道番号, ...]], ...]
+    #             （複数の路線が同じ道を通る所は、1つの区間が複数の路線に属する。
+    #               国道番号は一般国道の自動車専用道路の区間だけ。国道の走破に数えるために持つ）
     routes: list[list] = []
     route_idx: dict[str, int] = {}
     for name, g in by_route(segs).sort_values(["road_type", "r"]).groupby("r", sort=False):
@@ -451,7 +592,7 @@ def write_outputs(sec, jnt, segs, version, versions, retired, osm_date) -> None:
         pa = jwgs[s["na"]].coords[0] if s["na"] in jwgs else c[0]
         pb = jwgs[s["nb"]].coords[0] if s["nb"] in jwgs else c[-1]
         rows.append([s["seg_id"], [route_idx[r] for r in s["routes"]], node(s["na"], pa),
-                     node(s["nb"], pb), s["length_km"]])
+                     node(s["nb"], pb), s["length_km"], list(s["national"])])
     with open(os.path.join(BUILD, "expressway_graph.json"), "w", encoding="utf-8") as f:
         json.dump({"source": N06, "osm": osm_date, "version": version, "versions": versions,
                    "routes": routes, "nodes": nodes, "segments": rows, "retired": retired},
@@ -459,6 +600,10 @@ def write_outputs(sec, jnt, segs, version, versions, retired, osm_date) -> None:
 
 
 # ---------------------------------------------------------------- 検査とレポート
+
+def _nm(v) -> str:
+    return v if isinstance(v, str) and v else "-"
+
 
 def check_and_report(sec, jnt, segs, prev: gpd.GeoDataFrame | None, retired, version,
                      osm_date, warnings: list[str]) -> list[str]:
@@ -512,9 +657,35 @@ def check_and_report(sec, jnt, segs, prev: gpd.GeoDataFrame | None, retired, ver
             L.append(f"- {legal}: {'、'.join(names)}")
         L.append("")
 
+    if segs.attrs.get("rejected"):
+        L += ["### 他の法定路線の通称を拾っていたため、同じ法定路線の隣から補った区間（JCT 付近の取り違え）", ""]
+        L += [f"- {legal}:{a or '-'}〜{b or '-'}: 「{name}」を除いた（{m / 1000:.1f} km）"
+              for legal, a, b, name, m in sorted(segs.attrs["rejected"], key=str)]
+        L.append("")
+    # 国道番号（一般国道の自動車専用道路）
+    nat = segs[segs["road_type"].isin(NATIONAL_ROAD_TYPES)]
+    no_nat = nat[nat["national"].map(len) == 0]
+    L += ["## 国道番号", "",
+          f"- 一般国道の自動車専用道路 {nat['length_km'].sum():,.1f} km のうち、国道番号が付いた区間 "
+          f"{nat['length_km'].sum() - no_nat['length_km'].sum():,.1f} km、付かない区間 {no_nat['length_km'].sum():,.1f} km", ""]
+    if len(no_nat):
+        L += ["### 国道番号が付かない区間（OSM の ref がない。overrides で補うか確かめる）", ""]
+        L += [f"- {r['route']} {_nm(r['from_name'])}〜{_nm(r['to_name'])}（{r['length_km']:.1f} km）"
+              for _, r in no_nat.sort_values(["route", "from_name"]).iterrows()]
+        L.append("")
+    mixed = []
+    for name, g in by_route(nat).groupby("r"):
+        kinds = sorted({n for n in g["national"]})
+        if len(kinds) > 1:
+            mixed.append(f"- {name}: " + "、".join(("国道" + "・".join(map(str, k)) + "号") if k else "なし"
+                                                   for k in kinds))
+    if mixed:
+        L += ["### 1つの路線で国道番号が区間によって違うもの（重複区間なら正しい）", ""] + mixed + [""]
+
     if segs.attrs.get("merged"):
-        L += ["### 複数の路線が同じ道を通るため1つにまとめた区間", ""]
-        L += [f"- {legal}（{route}）{a or '-'}〜{b or '-'}" for legal, route, a, b in segs.attrs["merged"]]
+        L += ["### 複数の法定路線が同じ道を重ねて持つため1つにまとめた区間（通称は1つにし、法定路線名は通称に合うものだけ残す）", ""]
+        L += [f"- {a or '-'}〜{b or '-'}: {route}（{legal} と重なる）"
+              for legal, route, a, b in sorted(segs.attrs["merged"], key=str)]
         L.append("")
     # 前回との差分
     L += ["## 前回との差分", ""]
@@ -550,11 +721,12 @@ def check_and_report(sec, jnt, segs, prev: gpd.GeoDataFrame | None, retired, ver
     if warnings:
         L += ["## 警告", ""] + [f"- {w}" for w in warnings] + [""]
 
-    L += ["## 路線の一覧", "", "| 通称 | 種別 | 区間 | km | 法定路線名 |", "|---|---|---:|---:|---|"]
+    L += ["## 路線の一覧", "", "| 通称 | 種別 | 区間 | km | 国道 | 法定路線名 |", "|---|---|---:|---:|---|---|"]
     for name, g in by_route(segs).sort_values(["road_type", "r"]).groupby("r", sort=False):
         legal = sorted({n for ns in g["legal_names"] for n in ns})
+        nats = sorted({n for ns in g["national"] for n in ns})
         L.append(f"| {name} | {ROAD_TYPES[int(g['road_type'].min())]} | {len(g)} | "
-                 f"{g['length_km'].sum():.1f} | {'・'.join(legal)} |")
+                 f"{g['length_km'].sum():.1f} | {'・'.join(map(str, nats))} | {'・'.join(legal)} |")
     with open(os.path.join(BUILD, "expressway_report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
     return errors
