@@ -8,8 +8,9 @@ ENV PIP_ROOT_USER_ACTION=ignore \
     PYTHONDONTWRITEBYTECODE=1
 
 # tippecanoe: GeoJSON からベクトルタイル（PMTiles）を作る
+# osmium-tool: OpenStreetMap の全国データ（.pbf）から必要な要素を取り出す（国道）
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tippecanoe \
+ && apt-get install -y --no-install-recommends tippecanoe osmium-tool \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt

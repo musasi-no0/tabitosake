@@ -1,0 +1,5 @@
+{
+ "_説明": "高速道路の通称の手直し。OSM の名前が付かない・誤っている所だけを書く。理由（reason）を必ず添える。tools/build_expressway.py が読む",
+ "by_legal_name": {},
+ "by_rel_id": {}
+}
