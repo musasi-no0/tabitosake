@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../data/visit_status.dart';
+import 'map_mode.dart';
 
 /// 地図のスタイル（MapLibre Style Spec の JSON）を組み立てる。
 ///
@@ -30,6 +31,20 @@ class MapStyle {
   /// 背景地図。都市圏モードは [baseLayer]、鉄道モードは文字や境界が邪魔にならない [baseDimLayer]
   static const baseLayer = 'gsi-pale';
   static const baseDimLayer = 'gsi-pale-dim';
+
+  /// 鉄道の層（強調・未乗・廃線・乗車済み・駅）。設定で都道府県・都市圏モードから消せる
+  static const railLayers = [
+    railSelectionLayer,
+    'rail-unridden',
+    'rail-closed',
+    railRiddenLayer,
+    'stations',
+  ];
+
+  /// 重ねる線の種類ごとの層
+  static List<String> overlayLayers(MapOverlay overlay) => switch (overlay) {
+    MapOverlay.rail => railLayers,
+  };
 
   /// 鉄道モードでタップの当たり判定に使う層
   static const railHitLayers = [
@@ -81,6 +96,7 @@ class MapStyle {
     required String railPath,
     required Map<VisitStatus, List<String>> areasByStatus,
     required Set<String> riddenSegments,
+    required Set<MapOverlay> overlays,
   }) {
     final style = {
       'version': 8,
@@ -306,6 +322,16 @@ class MapStyle {
         },
       ],
     };
+    // 起動時のモードで重ねない線は、最初から隠しておく（一瞬見えてから消えないように）
+    final hidden = {
+      for (final o in MapOverlay.values)
+        if (!overlays.contains(o)) ...overlayLayers(o),
+    };
+    for (final layer in style['layers'] as List) {
+      final m = layer as Map;
+      if (!hidden.contains(m['id'])) continue;
+      m['layout'] = {...?(m['layout'] as Map?), 'visibility': 'none'};
+    }
     return jsonEncode(style);
   }
 }
