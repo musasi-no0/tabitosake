@@ -17,11 +17,10 @@ import '../rail/rail_sheets.dart';
 import '../rail/route_list_screen.dart';
 import '../stats/stats_screen.dart';
 import '../perf.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_screen.dart';
+import 'map_mode.dart';
 import 'map_style.dart';
-
-/// 地図のタップで何を選ぶか
-/// 地図のモード。都道府県と都市圏は塗り分けを切り替え、同時には塗らない
-enum MapMode { prefectures, areas, rail }
 
 /// 都市圏と鉄道の地図。
 /// 都市圏モードでは都市圏をタップして踏破記録を、鉄道モードでは区間をタップして乗車記録を編集する。
@@ -38,7 +37,9 @@ class _MapScreenState extends State<MapScreen> {
 
   /// 起動時は都道府県（一般の旅行者がまず目指す単位。地図のスタイルも都道府県で始まる）
   MapMode _mode = MapMode.prefectures;
-  final RecordsStore _store = RecordsStore(AppDatabase());
+  final AppDatabase _db = AppDatabase();
+  late final RecordsStore _store = RecordsStore(_db);
+  late final AppSettings _settings = AppSettings(_db);
   late RailGraph _graph;
   late AreaIndex _areas;
   late PrefectureIndex _prefs;
@@ -64,6 +65,7 @@ class _MapScreenState extends State<MapScreen> {
     _areas = await Perf.measure('AreaIndex.load', AreaIndex.load);
     _prefs = await Perf.measure('PrefectureIndex.load', PrefectureIndex.load);
     await Perf.measure('store.load', _store.load);
+    await _settings.load();
     // 区間データの作り直しで区間IDが変わっていたら、乗車記録を今の区間に移す
     final migrated = await Perf.measure(
       'migrateRetired',
@@ -83,17 +85,20 @@ class _MapScreenState extends State<MapScreen> {
       });
     }
     _store.addListener(_applyRecordsToMap);
+    _settings.addListener(_onSettingsChanged);
     return MapStyle.build(
       ueaPath: uea,
       railPath: rail,
       areasByStatus: _store.areasByTopStatus(),
       riddenSegments: _store.riddenSegments,
+      overlays: _overlaysFor(_mode),
     );
   }
 
   @override
   void dispose() {
     _store.removeListener(_applyRecordsToMap);
+    _settings.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
@@ -173,7 +178,13 @@ class _MapScreenState extends State<MapScreen> {
         builder: (_) => RouteListScreen(graph: _graph, store: _store),
       ),
     );
-    if (route != null && mounted) await _openRange(route);
+    if (route == null || !mounted) return;
+    // 選んだ路線を強調して見せるので、鉄道を消せる都道府県・都市圏モードからは鉄道モードに移る
+    if (_mode != MapMode.rail) {
+      setState(() => _mode = MapMode.rail);
+      await _applyMode();
+    }
+    await _openRange(route);
   }
 
   Future<void> _onMapClick(Point<double> point) =>
@@ -291,13 +302,28 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
+  /// そのモードで重ねる線（鉄道など）
+  Set<MapOverlay> _overlaysFor(MapMode mode) => {
+    for (final o in MapOverlay.values)
+      if (_settings.showOverlay(mode, o)) o,
+  };
+
+  void _onSettingsChanged() {
+    setState(() {}); // 凡例を作り直す
+    _applyMode();
+  }
+
   /// モードに合わせて層を出し分ける。都道府県モードは都道府県の塗りと境界、都市圏モードは都市圏の
-  /// 塗りと境界だけを出す。鉄道モードは塗りを消し、背景地図を薄くして線を見やすくする（都市圏の境界は残す）
+  /// 塗りと境界だけを出す。鉄道モードは塗りを消し、背景地図を薄くして線を見やすくする（都市圏の境界は残す）。
+  /// 重ねる線（鉄道など）は設定に従う
   Future<void> _applyMode() async {
     final c = _controller;
     if (c == null || !_styleLoaded) return;
     final m = _mode;
+    final overlays = _overlaysFor(m);
     final visible = <String, bool>{
+      for (final o in MapOverlay.values)
+        for (final id in MapStyle.overlayLayers(o)) id: overlays.contains(o),
       for (final id in MapStyle.prefLayers) id: m == MapMode.prefectures,
       for (final id in MapStyle.areaLayers) id: m == MapMode.areas,
       MapStyle.areaLineLayer: m != MapMode.prefectures,
@@ -394,6 +420,11 @@ class _MapScreenState extends State<MapScreen> {
         store: _store,
       ),
     ),
+  );
+
+  void _openSettings() => Navigator.push(
+    context,
+    MaterialPageRoute(builder: (_) => SettingsScreen(settings: _settings)),
   );
 
   Future<void> _export() async {
@@ -497,6 +528,10 @@ class _MapScreenState extends State<MapScreen> {
           title: Text('統計'),
         ),
       ),
+      PopupMenuItem(
+        value: _openSettings,
+        child: const ListTile(leading: Icon(Icons.settings), title: Text('設定')),
+      ),
       const PopupMenuDivider(),
       PopupMenuItem(
         value: _export,
@@ -567,7 +602,7 @@ class _MapScreenState extends State<MapScreen> {
               Positioned(
                 left: 8,
                 top: safe.top + 8,
-                child: _Legend(mode: _mode),
+                child: _Legend(mode: _mode, overlays: _overlaysFor(_mode)),
               ),
               Positioned(
                 right: 12,
@@ -628,10 +663,13 @@ class _MapScreenState extends State<MapScreen> {
 }
 
 class _Legend extends StatelessWidget {
-  const _Legend({required this.mode});
+  const _Legend({required this.mode, required this.overlays});
 
   /// 都道府県モードでは段階の表示名が違う。鉄道モードでは地域を塗らないので、線の凡例だけを出す
   final MapMode mode;
+
+  /// 重ねている線。重ねていない線の凡例は出さない
+  final Set<MapOverlay> overlays;
 
   @override
   Widget build(BuildContext context) {
@@ -659,11 +697,13 @@ class _Legend extends StatelessWidget {
                   s.labelFor(prefecture: mode == MapMode.prefectures),
                 ),
               item(VisitStatus.unvisitedColor, VisitStatus.unvisitedLabel),
-              const Divider(height: 8),
+              if (overlays.isNotEmpty) const Divider(height: 8),
             ],
-            item(const Color(0xFFD62728), '乗車済み', line: true),
-            item(const Color(0xFF1E88E5), '未乗', line: true),
-            item(const Color(0xFF7E57C2), '廃線', line: true),
+            if (overlays.contains(MapOverlay.rail)) ...[
+              item(const Color(0xFFD62728), '乗車済み', line: true),
+              item(const Color(0xFF1E88E5), '未乗', line: true),
+              item(const Color(0xFF7E57C2), '廃線', line: true),
+            ],
           ],
         ),
       ),
