@@ -63,7 +63,7 @@ class _PrefectureListScreenState extends State<PrefectureListScreen>
         ),
       );
       for (final p in inRegion) {
-        final rec = store.area(p.id);
+        final memo = store.memo(p.id);
         final f = StatusFilter.of(store, p.id);
         items.add(
           regionTile(
@@ -71,7 +71,7 @@ class _PrefectureListScreenState extends State<PrefectureListScreen>
             leading: CircleAvatar(backgroundColor: f.color, radius: 10),
             title: Text(p.name),
             subtitle: Text(
-              '${f.label(prefecture: true)}${rec.memo.isEmpty ? '' : '・${rec.memo}'}',
+              '${f.label(prefecture: true)}${memo.isEmpty ? '' : '・$memo'}',
             ),
             onTap: () => Navigator.pop(context, p),
           ),

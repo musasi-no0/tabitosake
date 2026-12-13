@@ -75,6 +75,50 @@ class _SegmentSheetState extends State<SegmentSheet> {
         .firstOrNull;
   }
 
+  /// 乗車の記録を足す・直す・消す（地図の記録だけ。旅行の記録は旅行の画面で変える）。
+  /// 初乗車日は記録のうち一番古い日付なので、前の日付を足せば自動で変わる
+  Future<void> _editRide(RideEntry? ride) async {
+    final net = _net;
+    final store = widget.store;
+    final seg = widget.segment.id;
+    final result = await showDialog<_RideEdit>(
+      context: context,
+      builder: (_) => _RideDialog(
+        ride: ride,
+        network: net,
+        // 同じ日の乗車をもう1つ作らない（直している記録自身の日付は除く）
+        exists: (d) => d != ride?.date && store.hasRideOn(seg, d),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final d = result.date;
+    if (result.delete) {
+      await store.deleteRide(ride!.id);
+    } else if (ride == null) {
+      await store.addRide(seg, date: d, memo: result.memo);
+    } else {
+      await store.updateRide(ride.copyWith(date: d, memo: result.memo));
+    }
+    if (mounted) setState(() => _result = null);
+  }
+
+  /// タップした区間の地図の記録をすべて消して未乗に戻す。日付付きの記録があれば確かめる
+  Future<void> _unride() async {
+    final net = _net;
+    final store = widget.store;
+    final seg = widget.segment.id;
+    final dated = store
+        .ridesOf(seg)
+        .where((r) => r.isManual && r.date != null)
+        .length;
+    if (dated > 0) {
+      final ok = await confirmUnride(context, net, dated);
+      if (ok != true || !mounted) return;
+    }
+    await store.setRidden([seg], false);
+    if (mounted) setState(() => _result = null);
+  }
+
   void _setFocus(bool unriddenOnly) {
     setState(() => _unriddenOnly = unriddenOnly);
     final run = unriddenOnly ? _unriddenRun(widget.store.riddenSegments) : null;
@@ -120,6 +164,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
           for (final s in route.segments)
             if (!ridden.contains(s.id)) s.id,
         };
+        final history = store.ridesOf(segment.id);
         final done = route.riddenKm(ridden);
         final run = _unriddenRun(ridden);
         if (run == null && _unriddenOnly) {
@@ -169,8 +214,8 @@ class _SegmentSheetState extends State<SegmentSheet> {
                     ],
                   ),
                   DateField(
-                    label: net.date,
-                    dateName: net.date,
+                    label: net.first,
+                    dateName: net.first,
                     value: _runDate,
                     onChanged: (d) => setState(() => _runDate = d),
                   ),
@@ -213,7 +258,8 @@ class _SegmentSheetState extends State<SegmentSheet> {
                 ],
                 const Divider(height: 24),
                 Text('タップした区間', style: t.titleSmall),
-                // 「乗車済み」（走行済み）はスイッチの説明なので、スイッチのすぐ左に置く
+                // 「乗車済み」（走行済み）はスイッチの説明なので、スイッチのすぐ左に置く。
+                // 切ると、この区間の地図の記録をすべて消す（旅行の記録だけなら消せる記録がないので切れない）
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
@@ -228,29 +274,80 @@ class _SegmentSheetState extends State<SegmentSheet> {
                       const SizedBox(width: 8),
                       Switch(
                         value: ridden.contains(segment.id),
-                        onChanged: (v) {
-                          setState(() => _result = null);
-                          store.setRidden([segment.id], v, on: _segmentDate);
-                        },
+                        onChanged:
+                            ridden.contains(segment.id) &&
+                                !store.hasManualRide(segment.id)
+                            ? null
+                            : (v) {
+                                if (!v) {
+                                  _unride();
+                                  return;
+                                }
+                                setState(() => _result = null);
+                                store.setRidden(
+                                  [segment.id],
+                                  true,
+                                  on: _segmentDate,
+                                );
+                              },
                       ),
                     ],
                   ),
                 ),
-                // 日付の欄は常に出す。乗車済みなら区間の乗車日を変え、未乗なら乗車済みにするときに付ける
+                if (ridden.contains(segment.id) &&
+                    !store.hasManualRide(segment.id))
+                  Text('旅行の記録があるため、${net.undone}には戻せません', style: t.bodySmall),
+                // 日付の欄は常に出す。乗車済みなら初乗車日（記録のうち一番古い日付。直すとその元の
+                // 記録を直す）、未乗なら乗車済みにするときに付ける
                 if (ridden.contains(segment.id))
                   DateField(
-                    label: net.date,
-                    dateName: net.date,
+                    label: net.first,
+                    dateName: net.first,
                     value: store.rideDate(segment.id),
-                    onChanged: (d) => store.setRideDate([segment.id], d),
+                    // 記録から計算して出す日付なので、直すだけ（記録を消すのは下の一覧から）
+                    clearable: false,
+                    onChanged: (d) => store.setFirstRideDate(segment.id, d),
                   )
                 else
                   DateField(
-                    label: '${net.done}にするときの${net.date}',
-                    dateName: net.date,
+                    label: '${net.done}にするときの${net.first}',
+                    dateName: net.first,
                     value: _segmentDate,
                     onChanged: (d) => setState(() => _segmentDate = d),
                   ),
+                // この区間の記録の一覧（地図の記録も旅行の記録も）。別の日の乗車を足せる
+                if (ridden.contains(segment.id)) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text(net.history, style: t.titleSmall),
+                      const Spacer(),
+                      OutlinedButton.icon(
+                        onPressed: () => _editRide(null),
+                        icon: const Icon(Icons.add),
+                        label: const Text('記録を追加'),
+                      ),
+                    ],
+                  ),
+                  if (history.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text('なし', style: t.bodyMedium),
+                    ),
+                  for (final r in history)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      leading: const Icon(Icons.history),
+                      title: Text(
+                        '${r.date == null ? '日付なし' : dateLabel(r.date!)}'
+                        '${r.isManual ? '' : '（旅行）'}',
+                      ),
+                      subtitle: r.memo.isEmpty ? null : Text(r.memo),
+                      trailing: r.isManual ? const Icon(Icons.edit) : null,
+                      onTap: r.isManual ? () => _editRide(r) : null,
+                    ),
+                ],
                 Row(
                   children: [
                     if (!route.isClosed)
@@ -307,7 +404,8 @@ class _RangeSheetState extends State<RangeSheet> {
   List<LineSegment> _path = const [];
   Network get _net => widget.graph.network;
 
-  /// 乗車済みにするときに一緒に付ける乗車日
+  /// 記録する乗車日。選んでいれば、選んだ区間すべてにその日の乗車を記録する
+  /// （初めての区間は初乗車日、乗車済みの区間は乗車の履歴）
   DateTime? _date;
 
   /// 直前の操作の結果（例: 3 区間（12.3 km）を乗車済みにしました）。駅を選び直すと消す
@@ -319,26 +417,80 @@ class _RangeSheetState extends State<RangeSheet> {
     widget.highlight(widget.route.segments);
   }
 
-  /// 区間を乗車済みにする（[ridden] が false なら未乗に戻す）。変わった区間の数と距離を結果に出す
+  /// 区間を乗車済みにする（未乗の区間に日付のない記録を足す）。[ridden] が false なら、範囲の
+  /// 地図の記録をすべて消して未乗に戻す（日付付きの記録があれば確かめる）。変わった区間の数と距離を出す
   Future<void> _apply(List<LineSegment> segs, bool ridden) async {
     final net = _net;
     final store = widget.store;
+    if (!ridden) {
+      final dated = [for (final s in segs) ...store.ridesOf(s.id)]
+          .where((r) => r.isManual && r.date != null)
+          .length;
+      if (dated > 0) {
+        final ok = await confirmUnride(context, net, dated);
+        if (ok != true || !mounted) return;
+      }
+    }
     final changed = segs
-        .where(
-          (s) => ridden
-              ? !store.isRidden(s.id) ||
-                    (_date != null && store.rideDate(s.id) == null)
-              : store.isRidden(s.id),
-        )
+        .where((s) => ridden ? !store.isRidden(s.id) : store.isRidden(s.id))
         .toList();
-    // 乗車済みの区間に乗車日だけを付けたのか
-    final dateOnly = ridden && changed.every((s) => store.isRidden(s.id));
-    await store.setRidden(segs.map((s) => s.id), ridden, on: _date);
-    final km = changed.fold<double>(0, (a, s) => a + s.km);
+    await store.setRidden(segs.map((s) => s.id), ridden);
+    if (!mounted) return;
+    // 旅行の記録がある区間は、地図の記録を消しても乗車済みのまま
+    final kept = ridden ? 0 : segs.where((s) => store.isRidden(s.id)).length;
+    final done = changed.where((s) => store.isRidden(s.id) == ridden).toList();
+    final km = done.fold<double>(0, (a, s) => a + s.km);
     setState(
-      () => _result = dateOnly
-          ? '${changed.length} 区間に${net.date}を付けました'
-          : '${changed.length} 区間（${_km(km)}）を${ridden ? '${net.done}にしました' : '${net.undone}に戻しました'}',
+      () => _result =
+          '${done.length} 区間（${_km(km)}）を${ridden ? '${net.done}にしました' : '${net.undone}に戻しました'}'
+          '${kept == 0 ? '' : '（$kept 区間は旅行の記録があるため戻せません）'}',
+    );
+  }
+
+  /// 選んだ区間の地図の記録を、日付を選んでまとめて消す（旅行の記録は消さない）
+  Future<void> _deleteHistory(List<LineSegment> segs) async {
+    final net = _net;
+    final store = widget.store;
+    final rides = [for (final s in segs) ...store.ridesOf(s.id)]
+        .where((r) => r.isManual);
+    final byDate = <DateTime?, List<RideEntry>>{};
+    for (final r in rides) {
+      byDate.putIfAbsent(r.date, () => []).add(r);
+    }
+    final dates = byDate.keys.toList()
+      ..sort((a, b) => a == null ? 1 : (b == null ? -1 : b.compareTo(a)));
+    final picked = await showDialog<Set<DateTime?>>(
+      context: context,
+      builder: (_) => _PickDatesDialog(
+        title: '${net.history}を消す',
+        dates: dates,
+        counts: {for (final d in dates) d: byDate[d]!.length},
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final ids = [for (final d in picked) ...byDate[d]!.map((r) => r.id)];
+    await store.deleteRides(ids);
+    if (!mounted) return;
+    setState(() => _result = '${ids.length} 件の${net.history}を消しました');
+  }
+
+  /// 選んだ区間すべてに、日付 [d] の地図の記録を足す（その日の記録がある区間は飛ばす）。
+  /// 初乗車日は記録のうち一番古い日付なので、前の日付なら自動で変わる
+  Future<void> _recordOn(List<LineSegment> segs, DateTime d) async {
+    final net = _net;
+    final store = widget.store;
+    final ids = [
+      for (final s in segs)
+        if (!store.hasRideOn(s.id, d)) s.id,
+    ];
+    if (ids.isEmpty) return;
+    final first = ids.where((id) => !store.isRidden(id)).length;
+    await store.setRidden(ids, true, on: d);
+    if (!mounted) return;
+    setState(
+      () => _result =
+          '${ids.length} 区間に${dateLabel(d)}の${net.verb}を記録しました'
+          '${first == 0 ? '' : '（うち初めての${net.verb} $first 区間）'}',
     );
   }
 
@@ -391,11 +543,12 @@ class _RangeSheetState extends State<RangeSheet> {
         // 「乗車済み」ボタンは選んだ区間の状態を表すトグルにする（すべて乗車済みなら押された見た目）
         final allRidden =
             _path.isNotEmpty && _path.every((s) => ridden.contains(s.id));
-        // すべて乗車済みでも、乗車日を選んでいて乗車日のない区間があれば、乗車日だけを付けられる
-        final canAddDate =
-            allRidden &&
-            _date != null &&
-            _path.any((s) => store.rideDate(s.id) == null);
+        // 記録する乗車日を選んでいるとき、その日の乗車がまだない区間の数
+        final notRecorded = _date == null
+            ? 0
+            : _path.where((s) => !store.hasRideOn(s.id, _date!)).length;
+        final recordedAll = _path.isNotEmpty && notRecorded == 0;
+        final hasHistory = _path.any((s) => store.hasManualRide(s.id));
         final canRideAll = widget.route.segments.any(
           (s) => !ridden.contains(s.id),
         );
@@ -436,16 +589,51 @@ class _RangeSheetState extends State<RangeSheet> {
                   style: t.bodyMedium,
                 ),
               DateField(
-                label: '${net.done}にするときの${net.date}',
+                label: '記録する${net.date}',
                 dateName: net.date,
                 value: _date,
-                onChanged: (d) => setState(() => _date = d),
+                onChanged: (d) => setState(() {
+                  _date = d;
+                  _result = null;
+                }),
               ),
+              if (_date != null)
+                Text(
+                  '選んだ区間すべてに、この日の${net.verb}を記録します'
+                  '（${net.done}の区間にも、この日の${net.history}を足します）',
+                  style: t.bodySmall,
+                ),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (allRidden) ...[
+                  // 選んだ区間すべてにその日の乗車がある: 状態の表示（押しても何も起きない）
+                  if (_date case final d? when recordedAll)
+                    FilledButton.icon(
+                      onPressed: null,
+                      style: FilledButton.styleFrom(
+                        disabledBackgroundColor: Theme.of(context)
+                            .colorScheme
+                            .primary,
+                        disabledForegroundColor: Theme.of(context)
+                            .colorScheme
+                            .onPrimary,
+                      ),
+                      icon: const Icon(Icons.check),
+                      label: Text('${dateLabel(d)}に${net.done}'),
+                    )
+                  else if (_date case final d?)
+                    OutlinedButton(
+                      onPressed: _path.isEmpty
+                          ? null
+                          : () => _recordOn(_path, d),
+                      child: Text(
+                        notRecorded < _path.length
+                            ? '残り $notRecorded 区間に${dateLabel(d)}の${net.verb}を記録'
+                            : '${dateLabel(d)}の${net.verb}を記録',
+                      ),
+                    )
+                  else if (allRidden) ...[
                     // 状態の表示（押しても何も起きない）。押せないボタンの灰色にせず、青地に白字で出す
                     FilledButton.icon(
                       onPressed: null,
@@ -473,17 +661,24 @@ class _RangeSheetState extends State<RangeSheet> {
                           : () => _apply(_path, true),
                       child: Text('${net.done}にする'),
                     ),
-                  if (canAddDate)
+                  // 日付を選んでいれば全線にその日の乗車を記録し、選んでいなければ未乗の区間を乗車済みにする
+                  if (_date case final d?)
                     TextButton(
-                      onPressed: () => _apply(_path, true),
-                      child: Text('${net.date}だけ付ける'),
+                      onPressed: () => _recordOn(widget.route.segments, d),
+                      child: const Text('全線に記録'),
+                    )
+                  else
+                    TextButton(
+                      onPressed: canRideAll
+                          ? () => _apply(widget.route.segments, true)
+                          : null,
+                      child: Text('全線を${net.done}にする'),
                     ),
-                  TextButton(
-                    onPressed: canRideAll
-                        ? () => _apply(widget.route.segments, true)
-                        : null,
-                    child: Text('全線を${net.done}にする'),
-                  ),
+                  if (hasHistory)
+                    TextButton(
+                      onPressed: () => _deleteHistory(_path),
+                      child: Text('${net.history}を消す'),
+                    ),
                   // 元に戻すは、この画面で操作した直後だけ出す（駅を選び直すと消える）
                   if (store.canUndo && _result != null)
                     TextButton.icon(
@@ -514,6 +709,197 @@ class _RangeSheetState extends State<RangeSheet> {
           ),
         );
       },
+    );
+  }
+}
+
+/// 地図の記録を消して未乗に戻すか確かめる（日付付きの記録 [dated] 件も消えるため）。閉じたら null
+Future<bool?> confirmUnride(BuildContext context, Network net, int dated) =>
+    showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('${net.undone}に戻しますか？'),
+        content: Text('日付の付いた${net.history} $dated 件も消えます。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text('${net.undone}に戻す'),
+          ),
+        ],
+      ),
+    );
+
+/// 乗車・走行の履歴の編集の結果
+class _RideEdit {
+  const _RideEdit(this.date, this.memo, {this.delete = false});
+
+  final DateTime? date;
+  final String memo;
+  final bool delete;
+}
+
+/// 乗車・走行の履歴を足す・直すダイアログ。直すときは消すこともできる
+class _RideDialog extends StatefulWidget {
+  const _RideDialog({
+    required this.ride,
+    required this.network,
+    required this.exists,
+  });
+
+  /// 直す記録（足すときは null）
+  final RideEntry? ride;
+  final Network network;
+
+  /// その日の乗車がもう記録されているか
+  final bool Function(DateTime d) exists;
+
+  @override
+  State<_RideDialog> createState() => _RideDialogState();
+}
+
+class _RideDialogState extends State<_RideDialog> {
+  late DateTime? _date = widget.ride?.date;
+  late final _memo = TextEditingController(text: widget.ride?.memo ?? '');
+
+  @override
+  void dispose() {
+    _memo.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final net = widget.network;
+    final editing = widget.ride != null;
+    final d = _date;
+    final duplicate = d != null && widget.exists(d);
+    return AlertDialog(
+      title: Text(editing ? '${net.verb}の記録を直す' : '${net.verb}の記録を追加'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            DateField(
+              label: net.date,
+              dateName: net.date,
+              value: _date,
+              onChanged: (d) => setState(() => _date = d),
+            ),
+            // 日付のない記録は何も残らないので作らない
+            if (d == null)
+              Text(
+                '${net.date}を選んでください',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            if (duplicate)
+              Text(
+                'この日の${net.verb}はもう記録されています',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            TextField(
+              controller: _memo,
+              maxLines: 3,
+              maxLength: RecordsStore.maxMemoLength,
+              decoration: const InputDecoration(labelText: 'メモ'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        if (editing)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, const _RideEdit(null, '', delete: true)),
+            child: const Text('消す'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('キャンセル'),
+        ),
+        FilledButton(
+          onPressed: d == null || duplicate
+              ? null
+              : () => Navigator.pop(context, _RideEdit(d, _memo.text)),
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 日付を選ぶダイアログ（まとめて消す日付を選ぶ）。選んだ日付を返す。閉じたら null
+class _PickDatesDialog extends StatefulWidget {
+  const _PickDatesDialog({
+    required this.title,
+    required this.dates,
+    required this.counts,
+  });
+
+  final String title;
+
+  /// 日付（null は日付なし）
+  final List<DateTime?> dates;
+
+  /// 日付ごとの記録の件数
+  final Map<DateTime?, int> counts;
+
+  @override
+  State<_PickDatesDialog> createState() => _PickDatesDialogState();
+}
+
+class _PickDatesDialogState extends State<_PickDatesDialog> {
+  final Set<DateTime?> _picked = {};
+
+  @override
+  Widget build(BuildContext context) {
+    final all = _picked.length == widget.dates.length;
+    final n = _picked.fold<int>(0, (a, d) => a + widget.counts[d]!);
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('すべて選ぶ'),
+              value: all,
+              onChanged: (v) => setState(() {
+                _picked.clear();
+                if (v == true) _picked.addAll(widget.dates);
+              }),
+            ),
+            const Divider(height: 1),
+            for (final d in widget.dates)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(d == null ? '日付なし' : dateLabel(d)),
+                subtitle: Text('${widget.counts[d]} 件'),
+                value: _picked.contains(d),
+                onChanged: (v) => setState(
+                  () => v == true ? _picked.add(d) : _picked.remove(d),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('キャンセル'),
+        ),
+        FilledButton(
+          onPressed: _picked.isEmpty
+              ? null
+              : () => Navigator.pop(context, Set.of(_picked)),
+          child: Text(n == 0 ? '消す' : '$n 件を消す'),
+        ),
+      ],
     );
   }
 }
