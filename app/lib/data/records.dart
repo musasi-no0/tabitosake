@@ -513,6 +513,37 @@ class RecordsStore extends ChangeNotifier {
   Future<void> setStatus(String areaId, VisitStatus? s, {DateTime? date}) =>
       setStatusMany([areaId], s, date: date);
 
+  /// 地図の記録の訪問日を、より前の日付（または空のところに日付）に書き直す。
+  /// 前の訪問日があれば、その記録（段階と訪問日）を訪問の履歴に移す（同じ段階が2回あった場合、
+  /// 例えば2回住んだ場合に、前の日付も実際の出来事として残すため）。記録がない地域は変えない
+  Future<void> rewriteVisitDate(String areaId, DateTime date) => runAsOne([
+    () async {
+      final r = area(areaId);
+      if (r.top != null && r.date != null) {
+        await addVisit(areaId, r.top!, date: r.date);
+      }
+    },
+    () => setVisitDate(areaId, date),
+  ]);
+
+  /// いくつかの操作を続けて行い、元に戻すときはまとめて（逆の順に）戻す
+  Future<void> runAsOne(List<Future<void> Function()> actions) async {
+    final undos = <Future<void> Function()>[];
+    for (final action in actions) {
+      _undo = null;
+      await action();
+      if (_undo case final u?) undos.add(u);
+    }
+    _undo = undos.isEmpty
+        ? null
+        : () async {
+            for (final u in undos.reversed) {
+              await u();
+            }
+          };
+    notifyListeners();
+  }
+
   /// 地図で付けた記録の訪問日を変える（null なら消す）。記録がない（未踏）地域は変えない
   Future<void> setVisitDate(String areaId, DateTime? date) async {
     final r = area(areaId);

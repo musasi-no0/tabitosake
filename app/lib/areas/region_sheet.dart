@@ -113,35 +113,80 @@ class _RegionSheetState extends State<RegionSheet> {
     if (result != null) await _store.setMemo(_id, result);
   }
 
-  /// 訪問の履歴を足す・直す・消す
+  /// 訪問の履歴を足す・直す・消す。
+  /// 地図の記録と同じ段階で、地図の記録の訪問日より前（または訪問日が空）の日付を記録するときは、
+  /// 地図の記録の訪問日も書き直すか確かめる（docs/visit-history-design.md）
   Future<void> _editVisit(VisitEntry? visit) async {
     final result = await showDialog<_VisitEdit>(
       context: context,
       builder: (_) => _VisitDialog(visit: visit, prefecture: _prefecture),
     );
-    if (result == null) return;
-    await _run(() async {
-      if (result.delete) {
-        await _store.deleteVisit(visit!.id);
-      } else if (visit == null) {
-        await _store.addVisit(
-          _id,
-          result.status,
-          date: result.date,
-          memo: result.memo,
-        );
-      } else {
-        await _store.updateVisit(
-          VisitEntry(
-            id: visit.id,
-            areaId: _id,
-            status: result.status,
-            date: result.date,
-            memo: result.memo,
+    if (result == null || !mounted) return;
+    final rec = _store.area(_id);
+    final d = result.date;
+    var rewrite = false;
+    if (!result.delete &&
+        d != null &&
+        rec.top == result.status &&
+        (rec.date == null || d.isBefore(rec.date!))) {
+      rewrite = await _confirmRewrite(rec, d) ?? false;
+      if (!mounted) return;
+    }
+    await _run(
+      () => _store.runAsOne([
+        () async {
+          if (result.delete) {
+            await _store.deleteVisit(visit!.id);
+          } else if (visit == null) {
+            await _store.addVisit(
+              _id,
+              result.status,
+              date: d,
+              memo: result.memo,
+            );
+          } else {
+            await _store.updateVisit(
+              VisitEntry(
+                id: visit.id,
+                areaId: _id,
+                status: result.status,
+                date: d,
+                memo: result.memo,
+              ),
+            );
+          }
+        },
+        // 前の訪問日があれば履歴に移す（同じ段階が2回あった場合に、前の日付も残すため）
+        if (rewrite) () => _store.rewriteVisitDate(_id, d!),
+      ]),
+      done: rewrite ? '訪問日を${dateLabel(d!)}に書き直しました' : null,
+    );
+  }
+
+  /// 地図の記録の訪問日を書き直すか確かめる。閉じたら null
+  Future<bool?> _confirmRewrite(AreaRecord rec, DateTime d) {
+    final stage = _label(rec.top);
+    final old = rec.date;
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('訪問日を書き直しますか？'),
+        content: Text(
+          '地図の記録の訪問日（$stageになった日）を${dateLabel(d)}に書き直しますか？'
+          '${old == null ? '' : '\n${dateLabel(old)}の$stageの記録は、訪問の履歴に残します。'}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('書き直さない'),
           ),
-        );
-      }
-    });
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('書き直す'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

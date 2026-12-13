@@ -192,6 +192,42 @@ void main() {
     expect(store.area(_sendai).date, DateTime(2020, 2, 2));
   });
 
+  test('訪問日を前の日付に書き直すと、前の訪問日を履歴に移す。まとめて元に戻せる', () async {
+    final (db, store) = await _open();
+    addTearDown(db.close);
+    await store.setStatus(
+      _sendai,
+      VisitStatus.lived,
+      date: DateTime(2013, 10, 7),
+    );
+    await store.runAsOne([
+      () => store.addVisit(
+        _sendai,
+        VisitStatus.lived,
+        date: DateTime(2005, 4, 1),
+      ),
+      () => store.rewriteVisitDate(_sendai, DateTime(2005, 4, 1)),
+    ]);
+    expect(store.area(_sendai).date, DateTime(2005, 4, 1));
+    expect(store.visitsOf(_sendai).map((v) => v.date), [
+      DateTime(2013, 10, 7),
+      DateTime(2005, 4, 1),
+    ]);
+
+    await store.undo();
+    expect(store.area(_sendai).date, DateTime(2013, 10, 7));
+    expect(store.visitsOf(_sendai), isEmpty);
+  });
+
+  test('訪問日が空なら、書き直しても履歴は増えない', () async {
+    final (db, store) = await _open();
+    addTearDown(db.close);
+    await store.setStatus(_sendai, VisitStatus.stayed);
+    await store.rewriteVisitDate(_sendai, DateTime(2019, 3, 3));
+    expect(store.area(_sendai).date, DateTime(2019, 3, 3));
+    expect(store.visitsOf(_sendai), isEmpty);
+  });
+
   test('段階の読めない履歴のバックアップは読み込まない', () async {
     final (db, store) = await _open();
     addTearDown(db.close);
