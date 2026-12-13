@@ -10,11 +10,13 @@ import '../areas/prefecture_list_screen.dart';
 import '../data/areas.dart';
 import '../data/asset_installer.dart';
 import '../data/database.dart';
+import '../data/expressway_graph.dart';
+import '../data/line_graph.dart';
 import '../data/rail_graph.dart';
 import '../data/records.dart';
 import '../data/visit_status.dart';
-import '../rail/rail_sheets.dart';
-import '../rail/route_list_screen.dart';
+import '../lines/line_sheets.dart';
+import '../lines/route_list_screen.dart';
 import '../stats/stats_screen.dart';
 import '../perf.dart';
 import '../settings/app_settings.dart';
@@ -22,8 +24,9 @@ import '../settings/settings_screen.dart';
 import 'map_mode.dart';
 import 'map_style.dart';
 
-/// 都市圏と鉄道の地図。
-/// 都市圏モードでは都市圏をタップして踏破記録を、鉄道モードでは区間をタップして乗車記録を編集する。
+/// 都道府県・都市圏・鉄道・高速道路の地図。
+/// 都道府県・都市圏モードでは地域をタップして踏破記録を、鉄道・高速道路モードでは区間をタップして
+/// 乗車・走行記録を編集する。
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
 
@@ -40,7 +43,8 @@ class _MapScreenState extends State<MapScreen> {
   final AppDatabase _db = AppDatabase();
   late final RecordsStore _store = RecordsStore(_db);
   late final AppSettings _settings = AppSettings(_db);
-  late RailGraph _graph;
+  late RailGraph _rail;
+  late ExpresswayGraph _expressway;
   late AreaIndex _areas;
   late PrefectureIndex _prefs;
   late final Future<String> _setup = _prepare();
@@ -61,25 +65,37 @@ class _MapScreenState extends State<MapScreen> {
       'install rail',
       () => AssetInstaller.install('rail.pmtiles'),
     );
-    _graph = await Perf.measure('RailGraph.load', RailGraph.load);
+    final expressway = await Perf.measure(
+      'install expressway',
+      () => AssetInstaller.install('expressway.pmtiles'),
+    );
+    _rail = await Perf.measure('loadRailGraph', loadRailGraph);
+    _expressway = await Perf.measure(
+      'loadExpresswayGraph',
+      loadExpresswayGraph,
+    );
     _areas = await Perf.measure('AreaIndex.load', AreaIndex.load);
     _prefs = await Perf.measure('PrefectureIndex.load', PrefectureIndex.load);
     await Perf.measure('store.load', _store.load);
     await _settings.load();
-    // 区間データの作り直しで区間IDが変わっていたら、乗車記録を今の区間に移す
+    // 区間データの作り直しで区間IDが変わっていたら、記録を今の区間に移す
     final migrated = await Perf.measure(
       'migrateRetired',
-      () => _store.migrateRetired(_graph),
+      () async => [
+        for (final g in _lineGraphs.values)
+          if (await _store.migrateRetired(g) case final n when n > 0)
+            '${g.network.label} $n 区間',
+      ],
     );
     if (Perf.enabled) {
       debugPrint('perf: prepare ${total.elapsedMilliseconds}ms');
     }
-    if (migrated > 0) {
+    if (migrated.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('鉄道の区間データの更新にあわせて、乗車記録を引き継ぎました（$migrated 区間）'),
+            content: Text('区間データの更新にあわせて、記録を引き継ぎました（${migrated.join('、')}）'),
           ),
         );
       });
@@ -89,8 +105,10 @@ class _MapScreenState extends State<MapScreen> {
     return MapStyle.build(
       ueaPath: uea,
       railPath: rail,
+      expresswayPath: expressway,
       areasByStatus: _store.areasByTopStatus(),
       riddenSegments: _store.riddenSegments,
+      drivenSegments: _store.riddenSegments,
       overlays: _overlaysFor(_mode),
     );
   }
@@ -117,21 +135,47 @@ class _MapScreenState extends State<MapScreen> {
       MapStyle.railRiddenLayer,
       MapStyle.riddenFilter(_store.riddenSegments),
     );
+    final driven = MapStyle.inFilter('seg_id', _store.riddenSegments);
+    await c.setLayerFilter(MapStyle.hwDrivenCasingLayer, driven);
+    await c.setLayerFilter(MapStyle.hwDrivenLayer, driven);
   }
 
-  /// 区間を強調表示し、地図をその範囲に合わせる（空なら強調を消す）
-  Future<void> _highlight(List<RailSegment> segments) async {
+  /// ネットワークごとの路線網
+  Map<Network, LineGraph> get _lineGraphs => {
+    Network.rail: _rail,
+    Network.expressway: _expressway,
+  };
+
+  /// 区間の強調の層
+  static String _selectionLayer(Network n) => switch (n) {
+    Network.rail => MapStyle.railSelectionLayer,
+    Network.expressway => MapStyle.hwSelectionLayer,
+  };
+
+  /// タップの当たり判定の層
+  static List<String> _hitLayers(Network n) => switch (n) {
+    Network.rail => MapStyle.railHitLayers,
+    Network.expressway => MapStyle.hwHitLayers,
+  };
+
+  /// 区間を強調表示し、地図をその範囲に合わせる（空なら強調を消す）。
+  /// 強調は [network] の層に付け、ほかのネットワークの強調は消す
+  Future<void> _highlight(Network network, List<LineSegment> segments) async {
     final c = _controller;
     if (c == null || !_styleLoaded) return;
     final size = MediaQuery.sizeOf(context);
-    await c.setLayerFilter(
-      MapStyle.railSelectionLayer,
-      MapStyle.inFilter('seg_id', segments.map((s) => s.id)),
-    );
+    for (final n in Network.values) {
+      await c.setLayerFilter(
+        _selectionLayer(n),
+        MapStyle.inFilter('seg_id', [
+          if (n == network) ...segments.map((s) => s.id),
+        ]),
+      );
+    }
     if (segments.isEmpty) return;
     await c.animateCamera(
       CameraUpdate.newLatLngBounds(
-        _graph.bounds(segments),
+        _lineGraphs[network]!.bounds(segments),
         left: 80,
         top: 80,
         right: 80,
@@ -142,10 +186,10 @@ class _MapScreenState extends State<MapScreen> {
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  /// 鉄道のシート（区間・範囲）。地図の操作（拡大・移動）を続けられるよう、モーダルにしない
+  /// 鉄道・高速道路のシート（区間・範囲）。地図の操作（拡大・移動）を続けられるよう、モーダルにしない
   PersistentBottomSheetController? _railSheet;
 
-  /// 鉄道のシートを開き、閉じるまで待つ。開いているシートは閉じて差し替える。
+  /// 鉄道・高速道路のシートを開き、閉じるまで待つ。開いているシートは閉じて差し替える。
   /// 閉じたとき、ほかのシートが開いていなければ強調を消す。
   Future<void> _showRailSheet(Widget child) async {
     _railSheet?.close();
@@ -159,55 +203,60 @@ class _MapScreenState extends State<MapScreen> {
     await sheet.closed;
     if (_railSheet != sheet) return;
     _railSheet = null;
-    await _highlight(const []);
+    await _highlight(Network.rail, const []);
   }
 
-  Future<void> _openRange(RailRoute route) => _showRailSheet(
+  Future<void> _openRange(LineGraph graph, LineRoute route) => _showRailSheet(
     RangeSheet(
       route: route,
-      graph: _graph,
+      graph: graph,
       store: _store,
-      highlight: _highlight,
+      highlight: (segs) => _highlight(graph.network, segs),
     ),
   );
 
-  Future<void> _openRouteList() async {
-    final route = await Navigator.push<RailRoute>(
+  Future<void> _openRouteList(Network network) async {
+    final graph = _lineGraphs[network]!;
+    final route = await Navigator.push<LineRoute>(
       context,
       MaterialPageRoute(
-        builder: (_) => RouteListScreen(graph: _graph, store: _store),
+        builder: (_) => RouteListScreen(graph: graph, store: _store),
       ),
     );
     if (route == null || !mounted) return;
-    // 選んだ路線を強調して見せるので、鉄道を消せる都道府県・都市圏モードからは鉄道モードに移る
-    if (_mode != MapMode.rail) {
-      setState(() => _mode = MapMode.rail);
+    // 選んだ路線を強調して見せるので、線を消せるほかのモードからは、そのネットワークのモードに移る
+    final mode = MapMode.values.firstWhere((m) => m.network == network);
+    if (_mode != mode) {
+      _setMode(mode);
       await _applyMode();
     }
-    await _openRange(route);
+    await _openRange(graph, route);
   }
 
-  Future<void> _onMapClick(Point<double> point) =>
-      _mode == MapMode.rail ? _onRailClick(point) : _onRegionClick(point);
+  Future<void> _onMapClick(Point<double> point) async {
+    if (_mode.network case final n?) return _onLineClick(point, n);
+    return _onRegionClick(point);
+  }
 
-  Future<void> _onRailClick(Point<double> point) async {
+  Future<void> _onLineClick(Point<double> point, Network network) async {
     final c = _controller;
     if (c == null) return;
+    final graph = _lineGraphs[network]!;
     final sw = Stopwatch()..start();
     // 線は細くてタップしにくいので、タップ位置の周りも含めて探す
     const r = 14.0;
     final features = await c.queryRenderedFeaturesInRect(
       Rect.fromLTRB(point.x - r, point.y - r, point.x + r, point.y + r),
-      MapStyle.railHitLayers,
+      _hitLayers(network),
       null,
     );
     // 当たった区間は路線ごとに1つにまとめる（タップ位置に一番近い区間）。
     // 並走する別の路線が残ったときだけ、どれかを選んでもらう
     final tap = await c.toLatLng(point);
-    final nearest = <RailRoute, (RailSegment, double)>{};
+    final nearest = <LineRoute, (LineSegment, double)>{};
     for (final f in features) {
       final m = f as Map;
-      final seg = _graph.segments[(m['properties'] as Map)['seg_id']];
+      final seg = graph.segments[(m['properties'] as Map)['seg_id']];
       if (seg == null) continue;
       final d = _distanceToGeometry(tap, m['geometry'] as Map?);
       final cur = nearest[seg.route];
@@ -230,18 +279,18 @@ class _MapScreenState extends State<MapScreen> {
     }
     final seg = candidates.length == 1
         ? candidates.first
-        : await _chooseSegment(candidates);
+        : await _chooseSegment(graph, candidates);
     if (seg == null || !mounted) return;
     // 路線全体を強調し、どこからどこまで乗ったかを見られるようにする
-    await _highlight(seg.route.segments);
+    await _highlight(network, seg.route.segments);
     if (!mounted) return;
     await _showRailSheet(
       SegmentSheet(
         segment: seg,
-        graph: _graph,
+        graph: graph,
         store: _store,
-        highlight: _highlight,
-        onPickRange: _openRange,
+        highlight: (segs) => _highlight(network, segs),
+        onPickRange: (route) => _openRange(graph, route),
       ),
     );
   }
@@ -273,9 +322,12 @@ class _MapScreenState extends State<MapScreen> {
     return sqrt(best);
   }
 
-  Future<RailSegment?> _chooseSegment(List<RailSegment> candidates) {
-    String name(int n, RailRoute r) => _graph.nodeLabel(n, r);
-    return showDialog<RailSegment>(
+  Future<LineSegment?> _chooseSegment(
+    LineGraph graph,
+    List<LineSegment> candidates,
+  ) {
+    String name(int n, LineRoute r) => graph.nodeLabel(n, r);
+    return showDialog<LineSegment>(
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('区間を選んでください'),
@@ -291,15 +343,21 @@ class _MapScreenState extends State<MapScreen> {
                 ),
                 title: Text(s.route.label),
                 subtitle: Text(
-                  !_graph.hasStationNames(s)
-                      ? '${s.route.operator}・廃線区間'
-                      : '${s.route.operator}・${name(s.from, s.route)} ― ${name(s.to, s.route)}',
+                  !graph.hasNodeNames(s)
+                      ? '${s.route.subtitle}・廃線区間'
+                      : '${s.route.subtitle}・${name(s.from, s.route)} ― ${name(s.to, s.route)}',
                 ),
               ),
             ),
         ],
       ),
     );
+  }
+
+  /// モードを変える。開いている鉄道・高速道路のシートは閉じる（層は呼ぶ側が [_applyMode] で変える）
+  void _setMode(MapMode mode) {
+    setState(() => _mode = mode);
+    _railSheet?.close();
   }
 
   /// そのモードで重ねる線（鉄道など）
@@ -314,8 +372,8 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   /// モードに合わせて層を出し分ける。都道府県モードは都道府県の塗りと境界、都市圏モードは都市圏の
-  /// 塗りと境界だけを出す。鉄道モードは塗りを消し、背景地図を薄くして線を見やすくする（都市圏の境界は残す）。
-  /// 重ねる線（鉄道など）は設定に従う
+  /// 塗りと境界だけを出す。鉄道・高速道路モードは塗りを消し、背景地図を薄くして線を見やすくする
+  /// （都市圏の境界は残す）。重ねる線（鉄道・高速道路）は設定に従う
   Future<void> _applyMode() async {
     final c = _controller;
     if (c == null || !_styleLoaded) return;
@@ -327,8 +385,8 @@ class _MapScreenState extends State<MapScreen> {
       for (final id in MapStyle.prefLayers) id: m == MapMode.prefectures,
       for (final id in MapStyle.areaLayers) id: m == MapMode.areas,
       MapStyle.areaLineLayer: m != MapMode.prefectures,
-      MapStyle.baseLayer: m != MapMode.rail,
-      MapStyle.baseDimLayer: m == MapMode.rail,
+      MapStyle.baseLayer: m.network == null,
+      MapStyle.baseDimLayer: m.network != null,
     };
     // 1つずつ待つと切り替わりが遅く見えるので、まとめて送る
     await Future.wait([
@@ -395,7 +453,7 @@ class _MapScreenState extends State<MapScreen> {
     if (region == null || !mounted) return;
     final bottom = MediaQuery.sizeOf(context).height * 0.4;
     if (_mode != mode) {
-      setState(() => _mode = mode);
+      _setMode(mode);
       await _applyMode();
     }
     await _controller?.animateCamera(
@@ -416,7 +474,7 @@ class _MapScreenState extends State<MapScreen> {
       builder: (_) => StatsScreen(
         index: _areas,
         prefectures: _prefs,
-        graph: _graph,
+        graph: _rail,
         store: _store,
       ),
     ),
@@ -429,7 +487,9 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _export() async {
     final messenger = ScaffoldMessenger.of(context);
-    final json = await _store.exportJson(DataVersions.of(_graph, _areas));
+    final json = await _store.exportJson(
+      DataVersions.of(_rail, _expressway, _areas),
+    );
     final stamp = DateTime.now().toIso8601String().substring(0, 10);
     // 保存先は Android の保存画面で選ぶ（端末内・Google ドライブなど）
     final uri = await FilePicker.saveFile(
@@ -478,10 +538,13 @@ class _MapScreenState extends State<MapScreen> {
       }
       final r = await _store.importJson(
         utf8.decode(await files.first.readAsBytes()),
-        BackupCheck.of(_graph, _areas),
+        BackupCheck.of(_rail, _expressway, _areas),
       );
       // 古い区間データの版で書き出したバックアップなら、今の区間に引き継ぐ
-      final migrated = await _store.migrateRetired(_graph, force: true);
+      var migrated = 0;
+      for (final g in _lineGraphs.values) {
+        migrated += await _store.migrateRetired(g, force: true);
+      }
       final broken = r.brokenAreas + r.brokenRides;
       messenger.showSnackBar(
         SnackBar(
@@ -510,17 +573,6 @@ class _MapScreenState extends State<MapScreen> {
     ),
     onSelected: (action) => action(),
     itemBuilder: (_) => [
-      PopupMenuItem(
-        value: _openAreaList,
-        child: const ListTile(
-          leading: Icon(Icons.location_city),
-          title: Text('都市圏一覧'),
-        ),
-      ),
-      PopupMenuItem(
-        value: _openRouteList,
-        child: const ListTile(leading: Icon(Icons.train), title: Text('路線一覧')),
-      ),
       PopupMenuItem(
         value: _openStats,
         child: const ListTile(
@@ -604,59 +656,48 @@ class _MapScreenState extends State<MapScreen> {
                 top: safe.top + 8,
                 child: _Legend(mode: _mode, overlays: _overlaysFor(_mode)),
               ),
-              Positioned(
-                right: 12,
-                top: safe.top + 8,
-                child: Row(
-                  children: [
-                    SegmentedButton<MapMode>(
-                      style: SegmentedButton.styleFrom(
-                        backgroundColor: Theme.of(context).colorScheme.surface,
-                        minimumSize: const Size(0, 48),
-                      ),
-                      // 3つ並べると幅が足りないので、アイコンは付けない
-                      segments: const [
-                        ButtonSegment(
-                          value: MapMode.prefectures,
-                          label: Text('都道府県'),
-                        ),
-                        ButtonSegment(value: MapMode.areas, label: Text('都市圏')),
-                        ButtonSegment(value: MapMode.rail, label: Text('鉄道')),
-                      ],
-                      selected: {_mode},
-                      onSelectionChanged: (v) {
-                        setState(() => _mode = v.first);
-                        _railSheet?.close();
-                        _applyMode();
-                      },
-                      showSelectedIcon: false,
-                    ),
-                    const SizedBox(width: 8),
-                    _menu(),
-                  ],
-                ),
-              ),
+              Positioned(right: 12, top: safe.top + 8, child: _menu()),
               Positioned(
                 right: 16,
-                bottom: safe.bottom + 24,
+                bottom: 16,
                 child: FloatingActionButton.extended(
                   heroTag: 'list',
                   onPressed: switch (_mode) {
                     MapMode.prefectures => _openPrefectureList,
                     MapMode.areas => _openAreaList,
-                    MapMode.rail => _openRouteList,
+                    MapMode.rail => () => _openRouteList(Network.rail),
+                    MapMode.expressway => () => _openRouteList(
+                      Network.expressway,
+                    ),
                   },
                   icon: const Icon(Icons.list),
                   label: Text(switch (_mode) {
                     MapMode.prefectures => '都道府県一覧',
                     MapMode.areas => '都市圏一覧',
-                    MapMode.rail => '路線一覧',
+                    MapMode.rail || MapMode.expressway => '路線一覧',
                   }),
                 ),
               ),
             ],
           );
         },
+      ),
+      // モードの切り替え。地図のデータを読み込むまでは押せない（層がまだない）
+      bottomNavigationBar: FutureBuilder(
+        future: _setup,
+        builder: (context, snap) => NavigationBar(
+          selectedIndex: _mode.index,
+          onDestinationSelected: !snap.hasData
+              ? null
+              : (i) {
+                  _setMode(MapMode.values[i]);
+                  _applyMode();
+                },
+          destinations: [
+            for (final m in MapMode.values)
+              NavigationDestination(icon: Icon(m.icon), label: m.label),
+          ],
+        ),
       ),
     );
   }
@@ -665,7 +706,7 @@ class _MapScreenState extends State<MapScreen> {
 class _Legend extends StatelessWidget {
   const _Legend({required this.mode, required this.overlays});
 
-  /// 都道府県モードでは段階の表示名が違う。鉄道モードでは地域を塗らないので、線の凡例だけを出す
+  /// 都道府県モードでは段階の表示名が違う。鉄道・高速道路モードでは地域を塗らないので、線の凡例だけを出す
   final MapMode mode;
 
   /// 重ねている線。重ねていない線の凡例は出さない
@@ -673,12 +714,24 @@ class _Legend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget item(Color color, String label, {bool line = false}) => Padding(
+    Widget item(
+      Color color,
+      String label, {
+      bool line = false,
+      Color? border,
+    }) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(width: 16, height: line ? 3 : 12, color: color),
+          Container(
+            width: 16,
+            height: line ? (border == null ? 3 : 5) : 12,
+            decoration: BoxDecoration(
+              color: color,
+              border: border == null ? null : Border.all(color: border),
+            ),
+          ),
           const SizedBox(width: 6),
           Text(label, style: const TextStyle(fontSize: 12)),
         ],
@@ -690,7 +743,7 @@ class _Legend extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (mode != MapMode.rail) ...[
+            if (mode.network == null) ...[
               for (final s in VisitStatus.values.reversed)
                 item(
                   s.color,
@@ -703,6 +756,16 @@ class _Legend extends StatelessWidget {
               item(const Color(0xFFD62728), '乗車済み', line: true),
               item(const Color(0xFF1E88E5), '未乗', line: true),
               item(const Color(0xFF7E57C2), '廃線', line: true),
+            ],
+            if (overlays.length > 1) const SizedBox(height: 4),
+            if (overlays.contains(MapOverlay.expressway)) ...[
+              item(
+                const Color(0xFFF8B500),
+                '走行済み',
+                line: true,
+                border: const Color(0xFF5D4037),
+              ),
+              item(const Color(0xFF2E9E5B), '未走行', line: true),
             ],
           ],
         ),

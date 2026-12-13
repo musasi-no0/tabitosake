@@ -24,9 +24,10 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
-  /// そのモードで線を重ねるか。決めていなければ重ねる（設定を作る前と同じ見た目）
+  /// そのモードで線を重ねるか。決めていなければ線の種類ごとの既定（[MapOverlay.defaultShownIn]）
   bool showOverlay(MapMode mode, MapOverlay overlay) =>
-      overlay.isFixedIn(mode) || (_flags[overlayKey(mode, overlay)] ?? true);
+      overlay.isFixedIn(mode) ||
+      (_flags[overlayKey(mode, overlay)] ?? overlay.defaultShownIn(mode));
 
   Future<void> setOverlay(MapMode mode, MapOverlay overlay, bool show) async {
     if (overlay.isFixedIn(mode)) return;

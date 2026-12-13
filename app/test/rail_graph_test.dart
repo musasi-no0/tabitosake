@@ -20,7 +20,7 @@ void main() {
           'flutter/assets',
           (m) async => ByteData.sublistView(utf8.encode(_graph)),
         );
-    g = await RailGraph.load();
+    g = await loadRailGraph();
   });
 
   test('2駅の間の経路（分岐点をまたぐ）', () {
