@@ -564,7 +564,7 @@ class _MapScreenState extends State<MapScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            '読み込みました（都道府県・都市圏 ${r.areas} 件、区間 ${r.rides} 件、訪問の履歴 ${r.visits} 件'
+            '読み込みました（訪問の記録 ${r.visits} 件、乗車・走行の記録 ${r.rides} 件、メモ ${r.notes} 件'
             '${migrated > 0 ? '、新しい区間データに $migrated 区間を引き継ぎ' : ''}）'
             '${broken > 0 ? '\n壊れたIDの記録 $broken 件（都市圏 ${r.brokenAreas}、区間 ${r.brokenRides}）は除きました' : ''}',
           ),

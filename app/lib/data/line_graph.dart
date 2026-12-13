@@ -15,6 +15,7 @@ enum Network {
     fromNode: '乗車駅',
     toNode: '降車駅',
     date: '乗車日',
+    first: '初乗車日',
     complete: '完乗',
   ),
   expressway(
@@ -26,6 +27,7 @@ enum Network {
     fromNode: '入口',
     toNode: '出口',
     date: '走行日',
+    first: '初走行日',
     complete: '走破',
   );
 
@@ -38,6 +40,7 @@ enum Network {
     required this.fromNode,
     required this.toNode,
     required this.date,
+    required this.first,
     required this.complete,
   });
 
@@ -61,6 +64,12 @@ enum Network {
 
   /// 記録に付ける日付（乗車日・走行日）
   final String date;
+
+  /// 地図の記録（初めての乗車・走行）の日付（初乗車日・初走行日）
+  final String first;
+
+  /// 区間の記録の一覧の見出し（乗車の記録・走行の記録）
+  String get history => '$verbの記録';
 
   /// 路線をすべて記録した状態（完乗・走破）
   final String complete;

@@ -122,7 +122,7 @@ class _AreaListScreenState extends State<AreaListScreen> with RegionSelection {
                 itemCount: areas.length,
                 itemBuilder: (context, i) {
                   final a = areas[i];
-                  final rec = store.area(a.id);
+                  final memo = store.memo(a.id);
                   final f = _statusOf(a);
                   return regionTile(
                     id: a.id,
@@ -130,7 +130,7 @@ class _AreaListScreenState extends State<AreaListScreen> with RegionSelection {
                     title: Text(a.displayName),
                     subtitle: Text(
                       '${prefectureName(a.pref)}・${a.classLabel}・${f.label(prefecture: false)}'
-                      '${rec.memo.isEmpty ? '' : '・${rec.memo}'}',
+                      '${memo.isEmpty ? '' : '・$memo'}',
                     ),
                     onTap: () => Navigator.pop(context, a),
                   );

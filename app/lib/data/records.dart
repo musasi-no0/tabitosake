@@ -10,34 +10,8 @@ import 'line_graph.dart';
 import 'rail_graph.dart';
 import 'visit_status.dart';
 
-/// 都市圏1つ分の記録
-@immutable
-class AreaRecord {
-  const AreaRecord({this.flags = const {}, this.memo = '', this.date});
-
-  final Set<VisitStatus> flags;
-  final String memo;
-
-  /// 地図で付けた記録の訪問日（分からなければ null）
-  final DateTime? date;
-
-  VisitStatus? get top => VisitStatus.top(flags);
-
-  static const _keep = Object();
-
-  /// [date] に null を渡すと訪問日を消す（渡さなければそのまま）
-  AreaRecord copyWith({
-    Set<VisitStatus>? flags,
-    String? memo,
-    Object? date = _keep,
-  }) => AreaRecord(
-    flags: flags ?? this.flags,
-    memo: memo ?? this.memo,
-    date: identical(date, _keep) ? this.date : date as DateTime?,
-  );
-}
-
-/// 訪問の履歴1件（S-3-4）。日付は覚えていなければ null
+/// 訪問の記録1件（都道府県・都市圏）。日付は覚えていなければ null。
+/// 旅行のIDが null なら地図の記録（docs/visit-history-design.md）
 @immutable
 class VisitEntry {
   const VisitEntry({
@@ -46,6 +20,7 @@ class VisitEntry {
     required this.status,
     this.date,
     this.memo = '',
+    this.tripId,
   });
 
   final int id;
@@ -53,20 +28,96 @@ class VisitEntry {
   final VisitStatus status;
   final DateTime? date;
   final String memo;
+  final String? tripId;
+
+  /// 地図の記録か（旅行の記録でない）
+  bool get isManual => tripId == null;
+
+  VisitEntry copyWith({VisitStatus? status, DateTime? date, String? memo}) =>
+      VisitEntry(
+        id: id,
+        areaId: areaId,
+        status: status ?? this.status,
+        date: date ?? this.date,
+        memo: memo ?? this.memo,
+        tripId: tripId,
+      );
+
+  VisitEntry withoutDate() => VisitEntry(
+    id: id,
+    areaId: areaId,
+    status: status,
+    memo: memo,
+    tripId: tripId,
+  );
 
   /// 新しい順（日付のない記録は最後、同じなら後から足した順）
-  static int newestFirst(VisitEntry a, VisitEntry b) {
-    final (da, db) = (a.date, b.date);
-    if (da == null || db == null) {
-      if (da != db) return da == null ? 1 : -1;
-    } else if (da != db) {
-      return db.compareTo(da);
-    }
-    return b.id.compareTo(a.id);
-  }
+  static int newestFirst(VisitEntry a, VisitEntry b) =>
+      _newestFirst(a.date, b.date, a.id, b.id);
 }
 
-/// 地域の段階の下限（手で下げられない段階）と、その元になった記録
+/// 乗車・走行の記録1件（鉄道・高速道路の区間）。日付は覚えていなければ null。
+/// 旅行のIDが null なら地図の記録
+@immutable
+class RideEntry {
+  const RideEntry({
+    required this.id,
+    required this.segId,
+    this.date,
+    this.memo = '',
+    this.tripId,
+  });
+
+  final int id;
+  final String segId;
+  final DateTime? date;
+  final String memo;
+  final String? tripId;
+
+  /// 地図の記録か（旅行の記録でない）
+  bool get isManual => tripId == null;
+
+  RideEntry copyWith({DateTime? date, String? memo}) => RideEntry(
+    id: id,
+    segId: segId,
+    date: date ?? this.date,
+    memo: memo ?? this.memo,
+    tripId: tripId,
+  );
+
+  RideEntry withoutDate() =>
+      RideEntry(id: id, segId: segId, memo: memo, tripId: tripId);
+
+  /// 新しい順（日付のない記録は最後、同じなら後から足した順）
+  static int newestFirst(RideEntry a, RideEntry b) =>
+      _newestFirst(a.date, b.date, a.id, b.id);
+}
+
+int _newestFirst(DateTime? da, DateTime? db, int ia, int ib) {
+  if (da == null || db == null) {
+    if (da != db) return da == null ? 1 : -1;
+  } else if (da != db) {
+    return db.compareTo(da);
+  }
+  return ib.compareTo(ia);
+}
+
+/// 一番古い日付の記録（日付のある記録がなければ、日付のない記録）
+T? _earliest<T>(Iterable<T> entries, DateTime? Function(T) date) {
+  T? best;
+  for (final e in entries) {
+    final d = date(e);
+    if (best == null) {
+      best = e;
+      continue;
+    }
+    final bd = date(best);
+    if (d != null && (bd == null || d.isBefore(bd))) best = e;
+  }
+  return best;
+}
+
+/// 地域の段階の下限（段階のボタンで下げられない段階）と、その元になった記録
 @immutable
 class StatusFloor {
   const StatusFloor(this.status, this.visits, this.childAreas);
@@ -74,16 +125,18 @@ class StatusFloor {
   /// 下限の段階（下限がなければ null）
   final VisitStatus? status;
 
-  /// 下限の元になった履歴（下限と同じ段階のもの）
+  /// 下限の元になった記録（下限と同じ段階のもの）
   final List<VisitEntry> visits;
 
   /// 下限の元になった都市圏（都道府県の下限のとき。中心都市がその都道府県にある都市圏）
   final List<String> childAreas;
 }
 
-/// 個人の記録（都市圏の踏破フラグ・メモと、鉄道の乗車区間・高速道路の走行区間）。
+/// 個人の記録（都道府県・都市圏の訪問、鉄道・高速道路の乗車・走行、地域のメモ）。
 ///
-/// 鉄道と高速道路の区間は同じ表（segment_rides）に持つ。区間IDの頭（seg_・hw_）で分かれるので混ざらない。
+/// 訪問・乗車は1回ごとの記録として持ち、地図の色（段階）・乗車済み・初乗車日などは記録から計算する
+/// （docs/visit-history-design.md）。旅行のIDが null の記録が地図の記録で、地図の操作はこれだけを変える。
+/// 鉄道と高速道路の区間は区間IDの頭（seg_・hw_）で分かれるので、同じ表に持つ。
 ///
 /// 端末内 DB に保存し、画面にはメモリ上の写しを見せる。変更はすぐ DB に書き込み、
 /// 直前の変更は [undo] で取り消せる（S-3-3）。
@@ -95,35 +148,91 @@ class RecordsStore extends ChangeNotifier {
 
   final AppDatabase _db;
 
-  /// 手早い記録（地図で段階を選ぶだけの記録）とメモ
-  final Map<String, AreaRecord> _areas = {};
-
-  /// 訪問の履歴（id → 記録）
+  /// 訪問の記録（id → 記録）と、地域ごとの一覧
   final Map<int, VisitEntry> _visits = {};
+  Map<String, List<VisitEntry>> _visitsByArea = const {};
+
+  /// 乗車・走行の記録（id → 記録）と、区間ごとの一覧
+  final Map<int, RideEntry> _rides = {};
+  Map<String, List<RideEntry>> _ridesBySeg = const {};
+
+  /// 地域のメモ
+  final Map<String, String> _notes = {};
 
   /// 都道府県 → 中心都市がその都道府県にある都市圏（[setAreaParents] で渡す）
   Map<String, List<String>> _childAreas = const {};
 
-  /// 地図の色に使う段階（手早い記録・履歴・都市圏から来る段階のうち一番上）。記録が変わるたびに作り直す
+  /// 地図の色に使う段階（記録と、都道府県なら都市圏から来る段階のうち一番上）
   Map<String, VisitStatus> _status = const {};
-  final Set<String> _ridden = {};
 
-  /// 乗車日（乗車済みの区間のうち、日付がわかっているものだけ。日付だけを持つ）
-  final Map<String, DateTime> _rideDates = {};
+  /// 乗車済み・走行済みの区間（記録が1つでもある区間）
+  Set<String> _ridden = const {};
 
   /// 取り消し用: 直前の変更を元に戻す処理
   Future<void> Function()? _undo;
 
-  /// 手早い記録とメモ（地図の色は [status]）
-  AreaRecord area(String areaId) => _areas[areaId] ?? const AreaRecord();
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+  static DateTime? _day(DateTime? d) => d == null ? null : _dateOnly(d);
 
-  /// 地域の段階（地図の色）。手早い記録・履歴・都市圏から来る段階のうち一番上。未踏なら null
+  // ------------------------------------------------------------ 計算で出す値
+
+  void _recomputeVisits() {
+    final byArea = <String, List<VisitEntry>>{};
+    for (final v in _visits.values) {
+      byArea.putIfAbsent(v.areaId, () => []).add(v);
+    }
+    for (final l in byArea.values) {
+      l.sort(VisitEntry.newestFirst);
+    }
+    _visitsByArea = byArea;
+    final out = <String, VisitStatus>{
+      for (final MapEntry(key: id, value: vs) in byArea.entries)
+        id: VisitStatus.top(vs.map((v) => v.status).toSet())!,
+    };
+    _childAreas.forEach((pref, children) {
+      final ls = {?out[pref], for (final c in children) ?out[c]};
+      if (VisitStatus.top(ls) case final s?) out[pref] = s;
+    });
+    _status = out;
+  }
+
+  void _recomputeRides() {
+    final bySeg = <String, List<RideEntry>>{};
+    for (final r in _rides.values) {
+      bySeg.putIfAbsent(r.segId, () => []).add(r);
+    }
+    for (final l in bySeg.values) {
+      l.sort(RideEntry.newestFirst);
+    }
+    _ridesBySeg = bySeg;
+    _ridden = Set.unmodifiable(bySeg.keys);
+  }
+
+  // ------------------------------------------------------------ 地域（都道府県・都市圏）
+
+  /// 地域の段階（地図の色）。未踏なら null
   VisitStatus? status(String areaId) => _status[areaId];
 
-  /// 地域の訪問の履歴（新しい順）
+  /// 地域の訪問の記録（新しい順）
   List<VisitEntry> visitsOf(String areaId) =>
-      _visits.values.where((v) => v.areaId == areaId).toList()
-        ..sort(VisitEntry.newestFirst);
+      List.unmodifiable(_visitsByArea[areaId] ?? const []);
+
+  /// 地域のメモ
+  String memo(String areaId) => _notes[areaId] ?? '';
+
+  /// 日付のない地図の記録（段階のボタンで変える記録。地域ごとに1つまで）
+  VisitEntry? quickVisit(String areaId) => _visitsByArea[areaId]
+      ?.where((v) => v.isManual && v.date == null)
+      .firstOrNull;
+
+  /// 今の段階（地域自身の記録のうち一番上）の記録のうち、一番古い日付のもの。
+  /// 「その段階になった日」の元になる記録
+  VisitEntry? reachedVisit(String areaId) {
+    final vs = _visitsByArea[areaId];
+    if (vs == null) return null;
+    final top = VisitStatus.top(vs.map((v) => v.status).toSet());
+    return _earliest(vs.where((v) => v.status == top), (v) => v.date);
+  }
 
   /// 都市圏 → 中心都市の都道府県の対応を渡す。都道府県の段階は、中心都市がその都道府県にある
   /// 都市圏の段階より下にならない（docs/visit-history-design.md）
@@ -133,22 +242,26 @@ class RecordsStore extends ChangeNotifier {
       (area, pref) => children.putIfAbsent(pref, () => []).add(area),
     );
     _childAreas = children;
-    _recompute();
+    _recomputeVisits();
     notifyListeners();
   }
 
-  /// 手で下げられない段階と、その元になった記録（履歴と、都道府県なら都市圏）
+  /// 段階のボタンで下げられない段階と、その元になった記録（日付のない地図の記録以外の記録と、
+  /// 都道府県なら都市圏）
   StatusFloor floorOf(String areaId) {
-    final visits = visitsOf(areaId);
+    final quick = quickVisit(areaId);
+    final visits = [
+      for (final v in visitsOf(areaId))
+        if (v.id != quick?.id) v,
+    ];
     final children = [
       for (final c in _childAreas[areaId] ?? const <String>[])
         if (_status[c] != null) c,
     ];
-    final levels = [
+    final top = VisitStatus.top({
       ...visits.map((v) => v.status),
       ...children.map((c) => _status[c]!),
-    ];
-    final top = VisitStatus.top(levels.toSet());
+    });
     if (top == null) return const StatusFloor(null, [], []);
     return StatusFloor(
       top,
@@ -163,43 +276,6 @@ class RecordsStore extends ChangeNotifier {
     );
   }
 
-  /// 段階を計算し直す（都市圏を先に、都道府県はそのあと都市圏の段階も含めて）
-  void _recompute() {
-    final levels = <String, Set<VisitStatus>>{};
-    void add(String id, VisitStatus? s) {
-      if (s != null) levels.putIfAbsent(id, () => {}).add(s);
-    }
-
-    _areas.forEach((id, r) => add(id, r.top));
-    for (final v in _visits.values) {
-      add(v.areaId, v.status);
-    }
-    final out = <String, VisitStatus>{
-      for (final MapEntry(key: id, value: ls) in levels.entries)
-        id: VisitStatus.top(ls)!,
-    };
-    _childAreas.forEach((pref, children) {
-      final ls = {?out[pref], for (final c in children) ?out[c]};
-      if (VisitStatus.top(ls) case final s?) out[pref] = s;
-    });
-    _status = out;
-  }
-
-  Set<String> get riddenSegments => Set.unmodifiable(_ridden);
-  bool get canUndo => _undo != null;
-
-  /// 「元に戻す」を出さなくする（画面を開き直したときなど、前の操作を取り消させない）
-  void forgetUndo() {
-    if (_undo == null) return;
-    _undo = null;
-    notifyListeners();
-  }
-
-  bool isRidden(String segId) => _ridden.contains(segId);
-
-  /// 区間の乗車日（乗車済みでないか、日付がわからなければ null）
-  DateTime? rideDate(String segId) => _rideDates[segId];
-
   /// 段階（[status]）ごとの area_id 一覧（地図の色分け用）
   Map<VisitStatus, List<String>> areasByTopStatus() {
     final out = {for (final s in VisitStatus.values) s: <String>[]};
@@ -207,497 +283,368 @@ class RecordsStore extends ChangeNotifier {
     return out;
   }
 
-  /// DB から読み込む
-  Future<void> load() async {
-    _areas
-      ..clear()
-      ..addEntries(
-        (await _db.select(_db.areaVisits).get()).map(
-          (r) => MapEntry(
-            r.areaId,
-            AreaRecord(
-              flags: {
-                if (r.passed) VisitStatus.passed,
-                if (r.alighted) VisitStatus.alighted,
-                if (r.walked) VisitStatus.walked,
-                if (r.stayed) VisitStatus.stayed,
-                if (r.lived) VisitStatus.lived,
-              },
-              memo: r.memo,
-              date: r.visitedOn == null ? null : _dateOnly(r.visitedOn!),
-            ),
-          ),
-        ),
-      );
-    _visits
-      ..clear()
-      ..addAll({
-        for (final r in await _db.select(_db.visitRecords).get())
-          if (VisitStatus.fromKey(r.status) case final s?)
-            r.id: VisitEntry(
-              id: r.id,
-              areaId: r.areaId,
-              status: s,
-              date: r.visitedOn == null ? null : _dateOnly(r.visitedOn!),
-              memo: r.memo,
-            ),
-      });
-    final rides = await _db.select(_db.segmentRides).get();
-    _ridden
-      ..clear()
-      ..addAll(rides.map((r) => r.segId));
-    _rideDates
-      ..clear()
-      ..addAll({
-        for (final r in rides)
-          if (r.riddenOn case final d?) r.segId: _dateOnly(d),
-      });
-    // 段階は1つだけ持つ（2026-12-05 決定）。それ以前の記録や古いバックアップで複数の段階が
-    // 付いているものは、一番上だけを残す（地図の色・統計は前から一番上で数えているので変わらない）
-    final multi = {
-      for (final MapEntry(key: id, value: r) in _areas.entries)
-        if (r.flags.length > 1) id: r.copyWith(flags: {r.top!}),
-    };
-    if (multi.isNotEmpty) {
-      _areas.addAll(multi);
-      await _write(multi);
-    }
-    _recompute();
-    notifyListeners();
-  }
-
-  // ------------------------------------------------------------ バックアップ（S-6-1）
-
-  static const backupFormat = 'tabitosake-backup';
-
-  /// PoC（geometric-history）のバックアップの形式名。PoC から記録を移すために読み込める
-  static const legacyBackupFormat = 'geometric-history-backup';
-
-  /// 読み込めるバックアップの大きさと件数の上限（2026-11-27 決定。今の記録は都市圏約200件・区間約4,500件）
-  static const maxBackupBytes = 10 * 1024 * 1024;
-  static const maxBackupEntries = 50000;
-
-  /// メモの長さの上限（文字数）。異常に大きなファイルで DB や画面が重くならないようにする
-  static const maxMemoLength = 10000;
-
-  /// すべての記録を JSON にする。[data] は書き出したときのデータの版で、読み込むときに
-  /// 区間ID・都市圏IDを確かめるのに使う
-  Future<String> exportJson(DataVersions data) async {
-    final areas = await _db.select(_db.areaVisits).get();
-    final rides = await _db.select(_db.segmentRides).get();
-    final visits = await _db.select(_db.visitRecords).get();
-    return const JsonEncoder.withIndent(' ').convert({
-      'format': backupFormat,
-      'version': 1,
-      'exported_at': DateTime.now().toIso8601String(),
-      'data': {
-        'rail': data.rail,
-        'expressway': data.expressway,
-        'areas': data.areas,
-      },
-      'areas': [
-        for (final r in areas)
-          {
-            'area_id': r.areaId,
-            for (final s in VisitStatus.values) s.key: _flag(r, s),
-            'memo': r.memo,
-            'visited_on': r.visitedOn?.toIso8601String(),
-            'updated_at': r.updatedAt.toIso8601String(),
-          },
-      ],
-      'rides': [
-        for (final r in rides)
-          {
-            'seg_id': r.segId,
-            'ridden_on': r.riddenOn?.toIso8601String(),
-            'updated_at': r.updatedAt.toIso8601String(),
-          },
-      ],
-      // 訪問の履歴（S-3-4）。この項目がない古いバックアップは、履歴なしとして読む
-      'visits': [
-        for (final v in visits)
-          {
-            'area_id': v.areaId,
-            'status': v.status,
-            'visited_on': v.visitedOn?.toIso8601String(),
-            'memo': v.memo,
-            'updated_at': v.updatedAt.toIso8601String(),
-          },
-      ],
-    });
-  }
-
-  /// バックアップの JSON で、すべての記録を置き換える。
-  ///
-  /// 中身はすべて確かめてから書き込む（途中で失敗したら、今の記録は変えない）。
-  /// 形式が誤っていれば [FormatException]。今のデータにない ID は次のように扱う:
-  /// - 書き出したときの版が分かっていて（[BackupCheck]）、その版にあったなら今のデータか
-  ///   引き継ぎ表にあるはずの ID → 壊れているとみなし、取り込まずに件数を返す
-  /// - 版が分からない（新しいアプリで書き出した、版の記録がない古いバックアップ）→ 形式が正しければ残す
-  Future<ImportResult> importJson(String json, BackupCheck check) async {
-    if (json.length > maxBackupBytes) {
-      throw const FormatException('ファイルが大きすぎます');
-    }
-    final j = jsonDecode(json);
-    if (j is! Map<String, dynamic> ||
-        (j['format'] != backupFormat && j['format'] != legacyBackupFormat)) {
-      throw const FormatException('このアプリのバックアップファイルではありません');
-    }
-    final version = j['version'];
-    if (version is! int) throw const FormatException('ファイルの版が読めません');
-    if (version > 1) {
-      throw const FormatException('新しい版のアプリで作られたバックアップです');
-    }
-    final data = j['data'] is Map ? j['data'] as Map : const {};
-    String? dataVersion(String key) =>
-        data[key] is String ? data[key] as String : null;
-    final backupVersions = {
-      for (final n in Network.values) n: dataVersion(n.name),
-    };
-
-    final now = DateTime.now();
-    final areas = <AreaVisitsCompanion>[];
-    final rides = <SegmentRidesCompanion>[];
-    var brokenAreas = 0, brokenRides = 0;
-    final seen = <String>{};
-
-    for (final e in _entries(j, 'areas')) {
-      final id = _id(e, 'area_id', _areaIdPattern, seen);
-      if (!check.isKnownArea(id)) {
-        brokenAreas++;
-        continue;
-      }
-      bool flag(String key) => switch (e[key]) {
-        null => false,
-        final bool b => b,
-        _ => throw FormatException('都市圏 $id の $key が真偽値ではありません'),
-      };
-      final memo = e['memo'] ?? '';
-      if (memo is! String || memo.length > maxMemoLength) {
-        throw FormatException('都市圏 $id のメモが読めません');
-      }
-      areas.add(
-        AreaVisitsCompanion.insert(
-          areaId: id,
-          passed: Value(flag('passed')),
-          alighted: Value(flag('alighted')),
-          walked: Value(flag('walked')),
-          stayed: Value(flag('stayed')),
-          lived: Value(flag('lived')),
-          memo: Value(memo),
-          visitedOn: Value(_date(e, 'visited_on')),
-          updatedAt: _date(e, 'updated_at') ?? now,
-        ),
-      );
-    }
-    for (final e in _entries(j, 'rides')) {
-      final id = _id(e, 'seg_id', _segIdPattern, seen);
-      if (!check.isKnownSegment(id, backupVersions)) {
-        brokenRides++;
-        continue;
-      }
-      rides.add(
-        SegmentRidesCompanion.insert(
-          segId: id,
-          riddenOn: Value(_date(e, 'ridden_on')),
-          updatedAt: _date(e, 'updated_at') ?? now,
-        ),
-      );
-    }
-
-    final visits = <VisitRecordsCompanion>[];
-    for (final e in _entries(j, 'visits')) {
-      final id = e['area_id'];
-      if (id is! String || !_areaIdPattern.hasMatch(id)) {
-        throw const FormatException('訪問の履歴の area_id の形式が正しくありません');
-      }
-      if (!check.isKnownArea(id)) {
-        brokenAreas++;
-        continue;
-      }
-      final status = e['status'];
-      if (status is! String || VisitStatus.fromKey(status) == null) {
-        throw FormatException('訪問の履歴（$id）の段階が読めません');
-      }
-      final memo = e['memo'] ?? '';
-      if (memo is! String || memo.length > maxMemoLength) {
-        throw FormatException('訪問の履歴（$id）のメモが読めません');
-      }
-      visits.add(
-        VisitRecordsCompanion.insert(
-          areaId: id,
-          status: status,
-          visitedOn: Value(_date(e, 'visited_on')),
-          memo: Value(memo),
-          updatedAt: _date(e, 'updated_at') ?? now,
-        ),
-      );
-    }
-
-    await _db.transaction(() async {
-      await _db.delete(_db.areaVisits).go();
-      await _db.delete(_db.segmentRides).go();
-      await _db.delete(_db.visitRecords).go();
-      await _db.batch((b) {
-        b.insertAll(_db.areaVisits, areas);
-        b.insertAll(_db.segmentRides, rides);
-        b.insertAll(_db.visitRecords, visits);
-      });
-    });
-    _undo = null;
-    await load();
-    return ImportResult(
-      areas: areas.length,
-      rides: rides.length,
-      visits: visits.length,
-      brokenAreas: brokenAreas,
-      brokenRides: brokenRides,
-    );
-  }
-
-  /// 都市圏ID（例: UEA2020:13100）と区間ID（鉄道 seg_0015320f6607、高速道路 hw_000883e5a442）の形式
-  static final _areaIdPattern = RegExp(
-    r'^[A-Za-z0-9]{1,16}:[A-Za-z0-9]{1,16}$',
-  );
-  static final _segIdPattern = RegExp(r'^(seg|hw)_[0-9a-f]{12}$');
-
-  static Iterable<Map<String, dynamic>> _entries(
-    Map<String, dynamic> j,
-    String key,
-  ) {
-    final list = j[key] ?? const [];
-    if (list is! List) throw FormatException('$key が一覧ではありません');
-    if (list.length > maxBackupEntries) {
-      throw FormatException('$key の件数が多すぎます（${list.length} 件）');
-    }
-    return list.map(
-      (e) => e is Map<String, dynamic>
-          ? e
-          : throw FormatException('$key に読めない記録があります'),
-    );
-  }
-
-  /// ID を取り出して形式と重複を確かめる（都市圏と区間は形式が違うので、seen は共用でよい）
-  static String _id(
-    Map<String, dynamic> e,
-    String key,
-    RegExp pattern,
-    Set<String> seen,
-  ) {
-    final id = e[key];
-    if (id is! String || !pattern.hasMatch(id)) {
-      throw FormatException('$key の形式が正しくありません');
-    }
-    if (!seen.add(id)) throw FormatException('$id が2回出てきます');
-    return id;
-  }
-
-  static DateTime? _date(Map<String, dynamic> e, String key) {
-    final v = e[key];
-    if (v == null) return null;
-    final d = v is String ? DateTime.tryParse(v) : null;
-    if (d == null) throw FormatException('$key の日時が読めません');
-    return d;
-  }
-
-  static bool _flag(AreaVisit r, VisitStatus s) => switch (s) {
-    VisitStatus.passed => r.passed,
-    VisitStatus.alighted => r.alighted,
-    VisitStatus.walked => r.walked,
-    VisitStatus.stayed => r.stayed,
-    VisitStatus.lived => r.lived,
-  };
-
-  /// 段階を [s] にする（null なら未踏）。段階は1つだけ持つので、ほかの段階は外れる。
-  /// [date] を渡すと訪問日も付ける。詳しくは [setStatusMany]
+  /// 段階のボタン: 日付のない地図の記録の段階を [s] にする（なければ作る。null なら消す）。
+  /// [date] を渡すと、日付のない記録の代わりにその日の記録を足す（記録がまだない地域で、
+  /// 「記録するときの訪問日」を選んでいたとき）
   Future<void> setStatus(String areaId, VisitStatus? s, {DateTime? date}) =>
       setStatusMany([areaId], s, date: date);
 
-  /// 地図の記録の訪問日を、より前の日付（または空のところに日付）に書き直す。
-  /// 前の訪問日があれば、その記録（段階と訪問日）を訪問の履歴に移す（同じ段階が2回あった場合、
-  /// 例えば2回住んだ場合に、前の日付も実際の出来事として残すため）。記録がない地域は変えない
-  Future<void> rewriteVisitDate(String areaId, DateTime date) => runAsOne([
-    () async {
-      final r = area(areaId);
-      if (r.top != null && r.date != null) {
-        await addVisit(areaId, r.top!, date: r.date);
-      }
-    },
-    () => setVisitDate(areaId, date),
-  ]);
-
-  /// いくつかの操作を続けて行い、元に戻すときはまとめて（逆の順に）戻す
-  Future<void> runAsOne(List<Future<void> Function()> actions) async {
-    final undos = <Future<void> Function()>[];
-    for (final action in actions) {
-      _undo = null;
-      await action();
-      if (_undo case final u?) undos.add(u);
-    }
-    _undo = undos.isEmpty
-        ? null
-        : () async {
-            for (final u in undos.reversed) {
-              await u();
-            }
-          };
-    notifyListeners();
-  }
-
-  /// 地図で付けた記録の訪問日を変える（null なら消す）。記録がない（未踏）地域は変えない
-  Future<void> setVisitDate(String areaId, DateTime? date) async {
-    final r = area(areaId);
-    if (r.top == null) return;
-    final d = date == null ? null : _dateOnly(date);
-    if (r.date == d) return;
-    await _save(areaId, r.copyWith(date: d));
-  }
-
-  /// [areaIds] のすべてで段階を [s] にする（null なら未踏）。メモは変えない。
-  /// まとめて1回の操作として元に戻せる。記録が変わった数を返す
-  ///
-  /// 地図の記録の訪問日は「その段階になった日」。訪問日の付いた記録を上の段階に上げるときは、
-  /// 前の記録（段階と訪問日）を訪問の履歴に移し、訪問日は [date]（渡さなければなし）にする。
-  /// 下げるとき（直すとき）は書き換えるだけで、訪問日は残す（[date] を渡せばそれにする）。
-  /// 未踏にすると訪問日も消える。履歴に移した分も含めて、まとめて元に戻せる
+  /// [areaIds] のすべてで [setStatus] を行う。まとめて元に戻せる。記録が変わった地域の数を返す
   Future<int> setStatusMany(
     Iterable<String> areaIds,
     VisitStatus? s, {
     DateTime? date,
   }) async {
-    final flags = {?s};
-    final d = date == null ? null : _dateOnly(date);
-    final next = <String, AreaRecord>{};
-    final moved = <VisitEntry>[];
+    final d = _day(date);
+    final put = <int, VisitEntry?>{};
+    final add = <VisitEntry>[];
+    var changed = 0;
     for (final id in areaIds) {
-      final old = area(id);
-      if (setEquals(old.flags, flags)) continue;
-      final raised = s != null && old.top != null && s.index > old.top!.index;
-      if (raised && old.date != null) {
-        moved.add(
-          VisitEntry(id: 0, areaId: id, status: old.top!, date: old.date),
-        );
+      final quick = quickVisit(id);
+      if (s == null) {
+        if (quick == null) continue;
+        put[quick.id] = null;
+      } else if (d != null) {
+        if (hasVisitOn(id, s, d)) continue;
+        add.add(VisitEntry(id: 0, areaId: id, status: s, date: d));
+        // 日付付きの記録ができたら、段階がそれ以下の日付のない記録は中身がなくなるので消す
+        if (quick != null && quick.status.index <= s.index) {
+          put[quick.id] = null;
+        }
+      } else if (quick == null) {
+        add.add(VisitEntry(id: 0, areaId: id, status: s));
+      } else if (quick.status != s) {
+        put[quick.id] = quick.copyWith(status: s);
+      } else {
+        continue;
       }
-      next[id] = old.copyWith(
-        flags: flags,
-        date: s == null ? null : (raised ? d : d ?? old.date),
-      );
+      changed++;
     }
-    if (moved.isEmpty) {
-      await _saveAll(next);
-      return next.length;
-    }
-    // 前の記録を履歴に移す。元に戻すと、地図の記録も移した履歴もまとめて戻る
-    final before = {for (final id in next.keys) id: area(id)};
-    final added = <int>[];
-    for (final v in moved) {
-      added.add((await addVisit(v.areaId, v.status, date: v.date)).id);
-    }
-    await _saveAll(next);
-    _undo = () async {
-      await _saveAll(before);
-      await _putVisits({for (final id in added) id: null});
-    };
-    return next.length;
+    await _changeVisits(put: put, add: add);
+    return changed;
   }
 
-  Future<void> setMemo(String areaId, String memo) =>
-      _save(areaId, area(areaId).copyWith(memo: memo.trim()));
+  /// その地域に、段階 [s]・日付 [d] の地図の記録がもうあるか
+  bool hasVisitOn(String areaId, VisitStatus s, DateTime d) =>
+      (_visitsByArea[areaId] ?? const []).any(
+        (v) => v.isManual && v.status == s && v.date == _dateOnly(d),
+      );
 
-  // ------------------------------------------------------------ 訪問の履歴（S-3-4）
+  /// 「その段階になった日」を変える。元になる記録（[reachedVisit]）が地図の記録ならその日付を、
+  /// 旅行の記録なら今の段階の地図の記録を足す。null なら元になる記録の日付を消す
+  Future<void> setReachedDate(String areaId, DateTime? date) async {
+    final v = reachedVisit(areaId);
+    if (v == null) return;
+    final d = _day(date);
+    if (!v.isManual) {
+      if (d != null) await addVisit(areaId, v.status, date: d);
+      return;
+    }
+    if (v.date == d) return;
+    if (d == null) {
+      // 日付なしの地図の記録は1つまで。もうあれば、こちらは消す
+      final quick = quickVisit(areaId);
+      await _changeVisits(put: {v.id: quick == null ? v.withoutDate() : null});
+      return;
+    }
+    await _changeVisits(put: {v.id: v.copyWith(date: d)});
+  }
 
-  /// 訪問の履歴を足す。元に戻すと消える
-  Future<VisitEntry> addVisit(
+  /// 地図の記録を足す（「記録を追加」）。元に戻すと消える
+  Future<void> addVisit(
     String areaId,
     VisitStatus status, {
     DateTime? date,
     String memo = '',
-  }) async {
-    final d = date == null ? null : _dateOnly(date);
-    final id = await _db
-        .into(_db.visitRecords)
-        .insert(
-          VisitRecordsCompanion.insert(
-            areaId: areaId,
-            status: status.key,
-            visitedOn: Value(d),
-            memo: Value(memo.trim()),
-            updatedAt: DateTime.now(),
-          ),
-        );
-    final e = VisitEntry(
-      id: id,
-      areaId: areaId,
-      status: status,
-      date: d,
-      memo: memo.trim(),
+  }) {
+    final d = _day(date);
+    final quick = quickVisit(areaId);
+    return _changeVisits(
+      add: [
+        VisitEntry(
+          id: 0,
+          areaId: areaId,
+          status: status,
+          date: d,
+          memo: memo.trim(),
+        ),
+      ],
+      put: {
+        // 日付付きの記録ができたら、段階がそれ以下の日付のない記録は中身がなくなるので消す
+        if (d != null && quick != null && quick.status.index <= status.index)
+          quick.id: null,
+      },
     );
-    _visits[id] = e;
-    _undo = () => _putVisits({id: null});
-    _recompute();
-    notifyListeners();
-    return e;
   }
 
-  /// 訪問の履歴を書き換える（id で引く）
-  Future<void> updateVisit(VisitEntry e) => _putVisits({
-    e.id: VisitEntry(
-      id: e.id,
-      areaId: e.areaId,
-      status: e.status,
-      date: e.date == null ? null : _dateOnly(e.date!),
-      memo: e.memo.trim(),
-    ),
-  });
+  /// 訪問の記録を書き換える（id で引く）
+  Future<void> updateVisit(VisitEntry e) => _changeVisits(
+    put: {
+      e.id: VisitEntry(
+        id: e.id,
+        areaId: e.areaId,
+        status: e.status,
+        date: _day(e.date),
+        memo: e.memo.trim(),
+        tripId: e.tripId,
+      ),
+    },
+  );
 
-  /// 訪問の履歴を消す
-  Future<void> deleteVisit(int id) => _putVisits({id: null});
+  /// 訪問の記録を消す
+  Future<void> deleteVisit(int id) => _changeVisits(put: {id: null});
 
-  /// 訪問の履歴をまとめて書き換える（null なら消す）。元に戻すと、まとめて前の状態に戻る
-  Future<void> _putVisits(Map<int, VisitEntry?> next) async {
-    if (next.isEmpty) return;
-    final before = {for (final id in next.keys) id: _visits[id]};
-    _undo = () => _putVisits(before);
-    next.forEach((id, e) => e == null ? _visits.remove(id) : _visits[id] = e);
-    _recompute();
+  Future<void> setMemo(String areaId, String memo) async {
+    final m = memo.trim();
+    final before = _notes[areaId] ?? '';
+    if (m == before) return;
+    _undo = () => setMemo(areaId, before);
+    if (m.isEmpty) {
+      _notes.remove(areaId);
+    } else {
+      _notes[areaId] = m;
+    }
     notifyListeners();
+    if (m.isEmpty) {
+      await (_db.delete(
+        _db.areaNotes,
+      )..where((t) => t.areaId.equals(areaId))).go();
+    } else {
+      await _db
+          .into(_db.areaNotes)
+          .insertOnConflictUpdate(
+            AreaNotesCompanion.insert(
+              areaId: areaId,
+              memo: m,
+              updatedAt: DateTime.now(),
+            ),
+          );
+    }
+  }
+
+  /// 訪問の記録をまとめて足す・書き換える・消す（[put] の null は消す）。元に戻すと、まとめて戻る
+  Future<void> _changeVisits({
+    Map<int, VisitEntry?> put = const {},
+    List<VisitEntry> add = const [],
+  }) async {
+    if (put.isEmpty && add.isEmpty) return;
     final now = DateTime.now();
+    final added = <int>[];
     await _db.transaction(() async {
-      for (final MapEntry(key: id, value: e) in next.entries) {
+      for (final e in add) {
+        added.add(
+          await _db.into(_db.visits).insert(_visitRow(e, now, withId: false)),
+        );
+      }
+      for (final MapEntry(key: id, value: e) in put.entries) {
         if (e == null) {
-          await (_db.delete(
-            _db.visitRecords,
-          )..where((t) => t.id.equals(id))).go();
+          await (_db.delete(_db.visits)..where((t) => t.id.equals(id))).go();
         } else {
-          await _db
-              .into(_db.visitRecords)
-              .insertOnConflictUpdate(
-                VisitRecordsCompanion.insert(
-                  id: Value(id),
-                  areaId: e.areaId,
-                  status: e.status.key,
-                  visitedOn: Value(e.date),
-                  memo: Value(e.memo),
-                  updatedAt: now,
-                ),
-              );
+          await _db.into(_db.visits).insertOnConflictUpdate(_visitRow(e, now));
         }
       }
     });
-  }
-
-  /// 直前の変更を取り消す
-  Future<void> undo() async {
-    final action = _undo;
-    if (action == null) return;
-    _undo = null;
-    await action();
-    _undo = null;
+    final before = {for (final id in put.keys) id: _visits[id]};
+    put.forEach((id, e) => e == null ? _visits.remove(id) : _visits[id] = e);
+    for (final (i, e) in add.indexed) {
+      final id = added[i];
+      _visits[id] = VisitEntry(
+        id: id,
+        areaId: e.areaId,
+        status: e.status,
+        date: e.date,
+        memo: e.memo,
+        tripId: e.tripId,
+      );
+    }
+    _undo = () =>
+        _changeVisits(put: {...before, for (final id in added) id: null});
+    _recomputeVisits();
     notifyListeners();
   }
 
+  static VisitsCompanion _visitRow(
+    VisitEntry e,
+    DateTime now, {
+    bool withId = true,
+  }) => VisitsCompanion.insert(
+    id: withId ? Value(e.id) : const Value.absent(),
+    areaId: e.areaId,
+    status: e.status.key,
+    visitedOn: Value(e.date),
+    memo: Value(e.memo),
+    tripId: Value(e.tripId),
+    updatedAt: now,
+  );
+
+  // ------------------------------------------------------------ 区間（鉄道・高速道路）
+
+  /// 乗車済み・走行済みの区間（記録が1つでもある区間）
+  Set<String> get riddenSegments => _ridden;
+
+  /// 乗車済み・走行済みか（記録が1つでもある）
+  bool isRidden(String segId) => _ridden.contains(segId);
+
+  /// 区間の乗車・走行の記録（新しい順）
+  List<RideEntry> ridesOf(String segId) =>
+      List.unmodifiable(_ridesBySeg[segId] ?? const []);
+
+  /// 一番古い日付の記録（初乗車日の元になる記録）
+  RideEntry? firstRide(String segId) =>
+      _earliest(_ridesBySeg[segId] ?? const <RideEntry>[], (r) => r.date);
+
+  /// 区間の初乗車日・初走行日（記録のうち一番古い日付。日付のある記録がなければ null）
+  DateTime? rideDate(String segId) => firstRide(segId)?.date;
+
+  /// 日付 [d] の地図の記録がもうあるか
+  bool hasRideOn(String segId, DateTime d) => (_ridesBySeg[segId] ?? const [])
+      .any((r) => r.isManual && r.date == _dateOnly(d));
+
+  /// 地図の記録がある区間（未乗に戻すで消せる記録がある）か
+  bool hasManualRide(String segId) =>
+      (_ridesBySeg[segId] ?? const []).any((r) => r.isManual);
+
+  /// 区間を乗車済みにする（[ridden] が false なら、地図の記録をすべて消して未乗に戻す）。
+  /// 乗車済みにするとき [on] を渡すと、その日の地図の記録を足す（その日の記録がある区間は飛ばす）。
+  /// 渡さなければ、未乗の区間に日付のない記録を足す
+  Future<void> setRidden(
+    Iterable<String> segIds,
+    bool ridden, {
+    DateTime? on,
+  }) async {
+    final d = _day(on);
+    final put = <int, RideEntry?>{};
+    final add = <RideEntry>[];
+    for (final id in segIds.toSet()) {
+      final rides = _ridesBySeg[id] ?? const <RideEntry>[];
+      if (!ridden) {
+        for (final r in rides) {
+          if (r.isManual) put[r.id] = null;
+        }
+      } else if (d != null) {
+        if (hasRideOn(id, d)) continue;
+        add.add(RideEntry(id: 0, segId: id, date: d));
+        // 日付付きの記録ができたら、日付のない地図の記録は中身がなくなるので消す
+        for (final r in rides) {
+          if (r.isManual && r.date == null) put[r.id] = null;
+        }
+      } else if (rides.isEmpty) {
+        add.add(RideEntry(id: 0, segId: id));
+      }
+    }
+    await _changeRides(put: put, add: add);
+  }
+
+  /// 地図の記録を足す（「記録を追加」）。日付付きなら、日付のない地図の記録は消す
+  Future<void> addRide(String segId, {DateTime? date, String memo = ''}) {
+    final d = _day(date);
+    return _changeRides(
+      add: [RideEntry(id: 0, segId: segId, date: d, memo: memo.trim())],
+      put: {
+        if (d != null)
+          for (final r in _ridesBySeg[segId] ?? const <RideEntry>[])
+            if (r.isManual && r.date == null) r.id: null,
+      },
+    );
+  }
+
+  /// 初乗車日・初走行日を変える。元になる記録（[firstRide]）が地図の記録ならその日付を、
+  /// 旅行の記録ならその日の地図の記録を足す。null なら元になる記録の日付を消す
+  Future<void> setFirstRideDate(String segId, DateTime? date) async {
+    final r = firstRide(segId);
+    if (r == null) return;
+    final d = _day(date);
+    if (!r.isManual) {
+      if (d != null) await addRide(segId, date: d);
+      return;
+    }
+    if (r.date == d) return;
+    if (d == null) {
+      // 日付なしの地図の記録は1つまで。もうあれば、こちらは消す
+      final hasQuick = (_ridesBySeg[segId] ?? const []).any(
+        (x) => x.isManual && x.date == null,
+      );
+      await _changeRides(put: {r.id: hasQuick ? null : r.withoutDate()});
+      return;
+    }
+    await _changeRides(put: {r.id: r.copyWith(date: d)});
+  }
+
+  /// 乗車・走行の記録を書き換える（id で引く）
+  Future<void> updateRide(RideEntry e) => _changeRides(
+    put: {
+      e.id: RideEntry(
+        id: e.id,
+        segId: e.segId,
+        date: _day(e.date),
+        memo: e.memo.trim(),
+        tripId: e.tripId,
+      ),
+    },
+  );
+
+  /// 乗車・走行の記録を消す
+  Future<void> deleteRide(int id) => _changeRides(put: {id: null});
+
+  /// 乗車・走行の記録をまとめて消す。元に戻すと、まとめて戻る
+  Future<void> deleteRides(Iterable<int> ids) =>
+      _changeRides(put: {for (final id in ids) id: null});
+
+  /// 乗車・走行の記録をまとめて足す・書き換える・消す（[put] の null は消す）。まとめて元に戻せる
+  Future<void> _changeRides({
+    Map<int, RideEntry?> put = const {},
+    List<RideEntry> add = const [],
+  }) async {
+    if (put.isEmpty && add.isEmpty) return;
+    final now = DateTime.now();
+    final added = <int>[];
+    await _db.transaction(() async {
+      for (final e in add) {
+        added.add(
+          await _db.into(_db.rides).insert(_rideRow(e, now, withId: false)),
+        );
+      }
+      for (final MapEntry(key: id, value: e) in put.entries) {
+        if (e == null) {
+          await (_db.delete(_db.rides)..where((t) => t.id.equals(id))).go();
+        } else {
+          await _db.into(_db.rides).insertOnConflictUpdate(_rideRow(e, now));
+        }
+      }
+    });
+    final before = {for (final id in put.keys) id: _rides[id]};
+    put.forEach((id, e) => e == null ? _rides.remove(id) : _rides[id] = e);
+    for (final (i, e) in add.indexed) {
+      final id = added[i];
+      _rides[id] = RideEntry(
+        id: id,
+        segId: e.segId,
+        date: e.date,
+        memo: e.memo,
+        tripId: e.tripId,
+      );
+    }
+    _undo = () =>
+        _changeRides(put: {...before, for (final id in added) id: null});
+    _recomputeRides();
+    notifyListeners();
+  }
+
+  static RidesCompanion _rideRow(
+    RideEntry e,
+    DateTime now, {
+    bool withId = true,
+  }) => RidesCompanion.insert(
+    id: withId ? Value(e.id) : const Value.absent(),
+    segId: e.segId,
+    riddenOn: Value(e.date),
+    memo: Value(e.memo),
+    tripId: Value(e.tripId),
+    updatedAt: now,
+  );
+
   /// データの作り直しで区間IDが変わったとき、古いIDの乗車記録を今の区間に移す。
-  /// 今の区間は、乗車済みの古い区間との重なりが長さの半分以上あれば乗車済みにする。
+  /// 今の区間は、乗車済みの古い区間との重なりが長さの半分以上あれば乗車済みにする（日付のない記録）。
   ///
   /// 古いIDの記録は消さずに残す（表示や集計には使われない）。同じ区間が後の版で戻ってきたとき、
   /// そのまま記録が戻るようにするため。引き継ぎは区間データの版ごとに1回だけ行う
@@ -718,145 +665,402 @@ class RecordsStore extends ChangeNotifier {
         if (!_ridden.contains(id) && m >= graph.segments[id]!.km * 1000 * 0.5)
           id,
     ];
-    final now = DateTime.now();
-    await _db.transaction(() async {
-      await _db.batch(
-        (b) => b.insertAll(_db.segmentRides, [
-          for (final id in added)
-            SegmentRidesCompanion.insert(segId: id, updatedAt: now),
-        ], mode: InsertMode.insertOrReplace),
-      );
-      await _db.setMeta(key, graph.version);
-    });
     if (added.isNotEmpty) {
-      _ridden.addAll(added);
+      await setRidden(added, true);
       _undo = null;
-      notifyListeners();
     }
+    await _db.setMeta(key, graph.version);
     return added.length;
   }
 
-  /// 区間をまとめて乗車済み／未乗にする
-  /// 区間を乗車済みにする（[ridden] が false なら未乗に戻す）。
-  /// 乗車済みにするとき [on] を渡すと乗車日も付ける。すでに乗車済みでも乗車日がない区間には
-  /// 付けるが、乗車日がある区間は上書きしない（前に乗った日を消さないため）
-  Future<void> setRidden(
-    Iterable<String> segIds,
-    bool ridden, {
-    DateTime? on,
-  }) async {
-    final ids = segIds.toSet();
-    final date = on == null ? null : _dateOnly(on);
-    final next = <String, (bool, DateTime?)>{
-      for (final id in ids)
-        if (ridden)
-          if (!_ridden.contains(id))
-            id: (true, date)
-          else if (date != null && !_rideDates.containsKey(id))
-            id: (true, date),
-      if (!ridden)
-        for (final id in ids)
-          if (_ridden.contains(id)) id: (false, null),
-    };
-    await _applyRides(next);
+  // ------------------------------------------------------------ 共通
+
+  bool get canUndo => _undo != null;
+
+  /// 「元に戻す」を出さなくする（画面を開き直したときなど、前の操作を取り消させない）
+  void forgetUndo() {
+    if (_undo == null) return;
+    _undo = null;
+    notifyListeners();
   }
 
-  /// 乗車済みの区間の乗車日を変える（null なら消す）。乗車済みでない区間は変えない
-  Future<void> setRideDate(Iterable<String> segIds, DateTime? date) async {
-    final d = date == null ? null : _dateOnly(date);
-    await _applyRides({
-      for (final id in segIds)
-        if (_ridden.contains(id) && _rideDates[id] != d) id: (true, d),
+  /// 直前の変更を取り消す
+  Future<void> undo() async {
+    final action = _undo;
+    if (action == null) return;
+    _undo = null;
+    await action();
+    _undo = null;
+    notifyListeners();
+  }
+
+  /// いくつかの操作を続けて行い、元に戻すときはまとめて（逆の順に）戻す
+  Future<void> runAsOne(List<Future<void> Function()> actions) async {
+    final undos = <Future<void> Function()>[];
+    for (final action in actions) {
+      _undo = null;
+      await action();
+      if (_undo case final u?) undos.add(u);
+    }
+    _undo = undos.isEmpty
+        ? null
+        : () async {
+            for (final u in undos.reversed) {
+              await u();
+            }
+          };
+    notifyListeners();
+  }
+
+  /// DB から読み込む
+  Future<void> load() async {
+    _visits
+      ..clear()
+      ..addAll({
+        for (final r in await _db.select(_db.visits).get())
+          if (VisitStatus.fromKey(r.status) case final s?)
+            r.id: VisitEntry(
+              id: r.id,
+              areaId: r.areaId,
+              status: s,
+              date: _day(r.visitedOn),
+              memo: r.memo,
+              tripId: r.tripId,
+            ),
+      });
+    _rides
+      ..clear()
+      ..addAll({
+        for (final r in await _db.select(_db.rides).get())
+          r.id: RideEntry(
+            id: r.id,
+            segId: r.segId,
+            date: _day(r.riddenOn),
+            memo: r.memo,
+            tripId: r.tripId,
+          ),
+      });
+    _notes
+      ..clear()
+      ..addAll({
+        for (final r in await _db.select(_db.areaNotes).get()) r.areaId: r.memo,
+      });
+    _recomputeVisits();
+    _recomputeRides();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ バックアップ（S-6-1）
+
+  static const backupFormat = 'tabitosake-backup';
+
+  /// PoC（geometric-history）のバックアップの形式名。PoC から記録を移すために読み込める
+  static const legacyBackupFormat = 'geometric-history-backup';
+
+  /// バックアップの形式の版。2: 訪問・乗車を1回ごとの記録で持つ（版1も読める）
+  static const backupVersion = 2;
+
+  /// 読み込めるバックアップの大きさと件数の上限（2026-11-27 決定。今の記録は都市圏約200件・区間約4,500件）
+  static const maxBackupBytes = 10 * 1024 * 1024;
+  static const maxBackupEntries = 50000;
+
+  /// メモの長さの上限（文字数）。異常に大きなファイルで DB や画面が重くならないようにする
+  static const maxMemoLength = 10000;
+
+  /// すべての記録を JSON にする。[data] は書き出したときのデータの版で、読み込むときに
+  /// 区間ID・都市圏IDを確かめるのに使う
+  Future<String> exportJson(DataVersions data) async {
+    final visits = await _db.select(_db.visits).get();
+    final rides = await _db.select(_db.rides).get();
+    final notes = await _db.select(_db.areaNotes).get();
+    final trips = await _db.select(_db.trips).get();
+    return const JsonEncoder.withIndent(' ').convert({
+      'format': backupFormat,
+      'version': backupVersion,
+      'exported_at': DateTime.now().toIso8601String(),
+      'data': {
+        'rail': data.rail,
+        'expressway': data.expressway,
+        'areas': data.areas,
+      },
+      'trips': [
+        for (final t in trips)
+          {
+            'trip_id': t.id,
+            'title': t.title,
+            'starts_on': t.startsOn?.toIso8601String(),
+            'ends_on': t.endsOn?.toIso8601String(),
+            'memo': t.memo,
+            'updated_at': t.updatedAt.toIso8601String(),
+          },
+      ],
+      'visits': [
+        for (final v in visits)
+          {
+            'area_id': v.areaId,
+            'status': v.status,
+            'visited_on': v.visitedOn?.toIso8601String(),
+            'memo': v.memo,
+            'trip_id': v.tripId,
+            'updated_at': v.updatedAt.toIso8601String(),
+          },
+      ],
+      'area_notes': [
+        for (final n in notes)
+          {
+            'area_id': n.areaId,
+            'memo': n.memo,
+            'updated_at': n.updatedAt.toIso8601String(),
+          },
+      ],
+      'rides': [
+        for (final r in rides)
+          {
+            'seg_id': r.segId,
+            'ridden_on': r.riddenOn?.toIso8601String(),
+            'memo': r.memo,
+            'trip_id': r.tripId,
+            'updated_at': r.updatedAt.toIso8601String(),
+          },
+      ],
     });
   }
 
-  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
-
-  /// 乗車記録（乗車済みか・乗車日）をまとめて変える。元に戻すと、まとめて前の状態に戻る
-  Future<void> _applyRides(Map<String, (bool, DateTime?)> next) async {
-    if (next.isEmpty) return;
-    final before = {
-      for (final id in next.keys) id: (_ridden.contains(id), _rideDates[id]),
-    };
-    _undo = () => _applyRides(before);
-    for (final MapEntry(key: id, value: (ridden, date)) in next.entries) {
-      if (ridden) {
-        _ridden.add(id);
-      } else {
-        _ridden.remove(id);
-      }
-      if (ridden && date != null) {
-        _rideDates[id] = date;
-      } else {
-        _rideDates.remove(id);
-      }
+  /// バックアップの JSON で、すべての記録を置き換える。
+  ///
+  /// 中身はすべて確かめてから書き込む（途中で失敗したら、今の記録は変えない）。
+  /// 形式が誤っていれば [FormatException]。今のデータにない ID は次のように扱う:
+  /// - 書き出したときの版が分かっていて（[BackupCheck]）、その版にあったなら今のデータか
+  ///   引き継ぎ表にあるはずの ID → 壊れているとみなし、取り込まずに件数を返す
+  /// - 版が分からない（新しいアプリで書き出した、版の記録がない古いバックアップ）→ 形式が正しければ残す
+  ///
+  /// 版1（地域ごとの段階フラグ `areas`、区間ごとに1件の `rides`、`visits`、`ride_history`）も読む。
+  Future<ImportResult> importJson(String json, BackupCheck check) async {
+    if (json.length > maxBackupBytes) {
+      throw const FormatException('ファイルが大きすぎます');
     }
-    notifyListeners();
+    final j = jsonDecode(json);
+    if (j is! Map<String, dynamic> ||
+        (j['format'] != backupFormat && j['format'] != legacyBackupFormat)) {
+      throw const FormatException('このアプリのバックアップファイルではありません');
+    }
+    final version = j['version'];
+    if (version is! int) throw const FormatException('ファイルの版が読めません');
+    if (version > backupVersion) {
+      throw const FormatException('新しい版のアプリで作られたバックアップです');
+    }
+    final data = j['data'] is Map ? j['data'] as Map : const {};
+    String? dataVersion(String key) =>
+        data[key] is String ? data[key] as String : null;
+    final backupVersions = {
+      for (final n in Network.values) n: dataVersion(n.name),
+    };
+
     final now = DateTime.now();
-    final add = [
-      for (final MapEntry(key: id, value: (ridden, date)) in next.entries)
-        if (ridden)
-          SegmentRidesCompanion.insert(
+    final trips = <TripsCompanion>[];
+    final visits = <VisitsCompanion>[];
+    final rides = <RidesCompanion>[];
+    final notes = <String, AreaNotesCompanion>{};
+    var brokenAreas = 0, brokenRides = 0;
+
+    String memoOf(Map<String, dynamic> e, String what) {
+      final memo = e['memo'] ?? '';
+      if (memo is! String || memo.length > maxMemoLength) {
+        throw FormatException('$whatのメモが読めません');
+      }
+      return memo;
+    }
+
+    // 旅行（記録が指す旅行がファイルの中にあるかを確かめる）
+    final tripIds = <String>{};
+    for (final e in _entries(j, 'trips')) {
+      final id = e['trip_id'];
+      if (id is! String || !_tripIdPattern.hasMatch(id) || !tripIds.add(id)) {
+        throw const FormatException('旅行の trip_id が読めません');
+      }
+      final title = e['title'];
+      if (title is! String || title.length > maxMemoLength) {
+        throw FormatException('旅行（$id）のタイトルが読めません');
+      }
+      trips.add(
+        TripsCompanion.insert(
+          id: id,
+          title: title,
+          startsOn: Value(_date(e, 'starts_on')),
+          endsOn: Value(_date(e, 'ends_on')),
+          memo: Value(memoOf(e, '旅行（$id）')),
+          updatedAt: _date(e, 'updated_at') ?? now,
+        ),
+      );
+    }
+    String? tripOf(Map<String, dynamic> e) {
+      final t = e['trip_id'];
+      if (t == null) return null;
+      if (t is! String || !tripIds.contains(t)) {
+        throw const FormatException('記録の trip_id がファイルの旅行にありません');
+      }
+      return t;
+    }
+
+    String areaIdOf(Map<String, dynamic> e) {
+      final id = e['area_id'];
+      if (id is! String || !_areaIdPattern.hasMatch(id)) {
+        throw const FormatException('area_id の形式が正しくありません');
+      }
+      return id;
+    }
+
+    String segIdOf(Map<String, dynamic> e) {
+      final id = e['seg_id'];
+      if (id is! String || !_segIdPattern.hasMatch(id)) {
+        throw const FormatException('seg_id の形式が正しくありません');
+      }
+      return id;
+    }
+
+    void addNote(String id, String memo, DateTime? updated) {
+      if (memo.trim().isEmpty) return;
+      if (notes.containsKey(id)) throw FormatException('$id のメモが2回出てきます');
+      notes[id] = AreaNotesCompanion.insert(
+        areaId: id,
+        memo: memo,
+        updatedAt: updated ?? now,
+      );
+    }
+
+    // 版1: 地域ごとの記録（段階フラグ・メモ・訪問日）
+    final seenAreas = <String>{};
+    for (final e in _entries(j, 'areas')) {
+      final id = areaIdOf(e);
+      if (!seenAreas.add(id)) throw FormatException('$id が2回出てきます');
+      if (!check.isKnownArea(id)) {
+        brokenAreas++;
+        continue;
+      }
+      bool flag(String key) => switch (e[key]) {
+        null => false,
+        final bool b => b,
+        _ => throw FormatException('都市圏 $id の $key が真偽値ではありません'),
+      };
+      final top = VisitStatus.top({
+        for (final s in VisitStatus.values)
+          if (flag(s.key)) s,
+      });
+      final updated = _date(e, 'updated_at');
+      addNote(id, memoOf(e, '都市圏 $id '), updated);
+      if (top == null) continue;
+      visits.add(
+        VisitsCompanion.insert(
+          areaId: id,
+          status: top.key,
+          visitedOn: Value(_date(e, 'visited_on')),
+          updatedAt: updated ?? now,
+        ),
+      );
+    }
+    for (final e in _entries(j, 'area_notes')) {
+      final id = areaIdOf(e);
+      if (!check.isKnownArea(id)) {
+        brokenAreas++;
+        continue;
+      }
+      addNote(id, memoOf(e, '$id '), _date(e, 'updated_at'));
+    }
+    for (final e in _entries(j, 'visits')) {
+      final id = areaIdOf(e);
+      if (!check.isKnownArea(id)) {
+        brokenAreas++;
+        continue;
+      }
+      final status = e['status'];
+      if (status is! String || VisitStatus.fromKey(status) == null) {
+        throw FormatException('訪問の記録（$id）の段階が読めません');
+      }
+      visits.add(
+        VisitsCompanion.insert(
+          areaId: id,
+          status: status,
+          visitedOn: Value(_date(e, 'visited_on')),
+          memo: Value(memoOf(e, '訪問の記録（$id）')),
+          tripId: Value(tripOf(e)),
+          updatedAt: _date(e, 'updated_at') ?? now,
+        ),
+      );
+    }
+    // 版1の ride_history（試作の版で書き出したもの）も、版2の rides と同じ形で読む
+    for (final key in ['rides', 'ride_history']) {
+      for (final e in _entries(j, key)) {
+        final id = segIdOf(e);
+        if (!check.isKnownSegment(id, backupVersions)) {
+          brokenRides++;
+          continue;
+        }
+        rides.add(
+          RidesCompanion.insert(
             segId: id,
-            riddenOn: Value(date),
-            updatedAt: now,
-          ),
-    ];
-    final remove = [
-      for (final MapEntry(key: id, value: (ridden, _)) in next.entries)
-        if (!ridden) id,
-    ];
-    await _db.transaction(() async {
-      if (add.isNotEmpty) {
-        await _db.batch(
-          (b) => b.insertAll(
-            _db.segmentRides,
-            add,
-            mode: InsertMode.insertOrReplace,
+            riddenOn: Value(_date(e, 'ridden_on')),
+            memo: Value(memoOf(e, '乗車の記録（$id）')),
+            tripId: Value(tripOf(e)),
+            updatedAt: _date(e, 'updated_at') ?? now,
           ),
         );
       }
-      if (remove.isNotEmpty) {
-        await (_db.delete(
-          _db.segmentRides,
-        )..where((t) => t.segId.isIn(remove))).go();
-      }
+    }
+
+    await _db.transaction(() async {
+      await _db.delete(_db.visits).go();
+      await _db.delete(_db.rides).go();
+      await _db.delete(_db.areaNotes).go();
+      await _db.delete(_db.trips).go();
+      await _db.batch((b) {
+        b.insertAll(_db.trips, trips);
+        b.insertAll(_db.visits, visits);
+        b.insertAll(_db.rides, rides);
+        b.insertAll(_db.areaNotes, notes.values);
+      });
     });
-  }
-
-  Future<void> _save(String areaId, AreaRecord next) =>
-      _saveAll({areaId: next});
-
-  /// 記録をまとめて保存する。元に戻すと、まとめて前の記録に戻る
-  Future<void> _saveAll(Map<String, AreaRecord> next) async {
-    if (next.isEmpty) return;
-    final before = {for (final id in next.keys) id: area(id)};
-    _undo = () => _saveAll(before);
-    _areas.addAll(next);
-    _recompute();
-    notifyListeners();
-    await _write(next);
-  }
-
-  /// 記録を DB に書く
-  Future<void> _write(Map<String, AreaRecord> next) async {
-    final now = DateTime.now();
-    await _db.batch(
-      (b) => b.insertAllOnConflictUpdate(_db.areaVisits, [
-        for (final MapEntry(key: id, value: r) in next.entries)
-          AreaVisitsCompanion.insert(
-            areaId: id,
-            passed: Value(r.flags.contains(VisitStatus.passed)),
-            alighted: Value(r.flags.contains(VisitStatus.alighted)),
-            walked: Value(r.flags.contains(VisitStatus.walked)),
-            stayed: Value(r.flags.contains(VisitStatus.stayed)),
-            lived: Value(r.flags.contains(VisitStatus.lived)),
-            memo: Value(r.memo),
-            visitedOn: Value(r.date),
-            updatedAt: now,
-          ),
-      ]),
+    _undo = null;
+    await load();
+    return ImportResult(
+      visits: visits.length,
+      rides: rides.length,
+      notes: notes.length,
+      trips: trips.length,
+      brokenAreas: brokenAreas,
+      brokenRides: brokenRides,
     );
+  }
+
+  /// 都市圏ID（例: UEA2020:13100）・区間ID（鉄道 seg_0015320f6607、高速道路 hw_000883e5a442）・
+  /// 旅行ID（trip_ ＋ UUID）の形式
+  static final _areaIdPattern = RegExp(
+    r'^[A-Za-z0-9]{1,16}:[A-Za-z0-9]{1,16}$',
+  );
+  static final _segIdPattern = RegExp(r'^(seg|hw)_[0-9a-f]{12}$');
+  static final _tripIdPattern = RegExp(r'^trip_[0-9a-f-]{36}$');
+
+  static Iterable<Map<String, dynamic>> _entries(
+    Map<String, dynamic> j,
+    String key,
+  ) {
+    final list = j[key] ?? const [];
+    if (list is! List) throw FormatException('$key が一覧ではありません');
+    if (list.length > maxBackupEntries) {
+      throw FormatException('$key の件数が多すぎます（${list.length} 件）');
+    }
+    return list.map(
+      (e) => e is Map<String, dynamic>
+          ? e
+          : throw FormatException('$key に読めない記録があります'),
+    );
+  }
+
+  static DateTime? _date(Map<String, dynamic> e, String key) {
+    final v = e[key];
+    if (v == null) return null;
+    final d = v is String ? DateTime.tryParse(v) : null;
+    if (d == null) throw FormatException('$key の日時が読めません');
+    return d;
   }
 }
 
@@ -953,18 +1157,25 @@ class BackupCheck {
 @immutable
 class ImportResult {
   const ImportResult({
-    required this.areas,
+    required this.visits,
     required this.rides,
-    this.visits = 0,
+    this.notes = 0,
+    this.trips = 0,
     required this.brokenAreas,
     required this.brokenRides,
   });
 
-  final int areas;
+  /// 訪問の記録の件数
+  final int visits;
+
+  /// 乗車・走行の記録の件数
   final int rides;
 
-  /// 訪問の履歴の件数
-  final int visits;
+  /// 地域のメモの件数
+  final int notes;
+
+  /// 旅行の件数
+  final int trips;
   final int brokenAreas;
   final int brokenRides;
 }

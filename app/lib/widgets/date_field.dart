@@ -27,6 +27,7 @@ class DateField extends StatelessWidget {
     required this.onChanged,
     this.label = '乗車日',
     this.dateName = '乗車日',
+    this.clearable = true,
   });
 
   final DateTime? value;
@@ -35,6 +36,9 @@ class DateField extends StatelessWidget {
 
   /// 日付の呼び名（乗車日・走行日・訪問日）。日付を選ぶ画面と消すボタンに出す
   final String dateName;
+
+  /// バツで日付を消せるか。記録から計算して出す日付（初乗車日など）は直すだけにする
+  final bool clearable;
 
   @override
   Widget build(BuildContext context) {
@@ -48,7 +52,7 @@ class DateField extends StatelessWidget {
         final d = await pickDate(context, v, helpText: dateName);
         if (d != null) onChanged(d);
       },
-      trailing: v == null
+      trailing: v == null || !clearable
           ? const Icon(Icons.edit_calendar)
           : IconButton(
               tooltip: '$dateNameを消す',

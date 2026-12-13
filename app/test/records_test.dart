@@ -65,8 +65,8 @@ void main() {
     await _seeded(db);
     final again = RecordsStore(db);
     await again.load();
-    expect(again.area('UEA2020:01100').top, VisitStatus.stayed);
-    expect(again.area('UEA2020:01100').memo, '再訪したい');
+    expect(again.status('UEA2020:01100'), VisitStatus.stayed);
+    expect(again.memo('UEA2020:01100'), '再訪したい');
     expect(again.riddenSegments, {'seg_00000000000a', 'seg_00000000000b'});
     await db.close();
   });
@@ -98,14 +98,14 @@ void main() {
     expect(store.canUndo, isTrue);
 
     await store.undo();
-    expect(store.area('UEA2020:11202').flags, isEmpty);
+    expect(store.status('UEA2020:11202'), isNull);
     expect(store.canUndo, isFalse);
 
     await store.setMemo('UEA2020:13100', ' また行きたい ');
     final reloaded = RecordsStore(db);
     await reloaded.load();
-    expect(reloaded.area('UEA2020:13100').memo, 'また行きたい');
-    expect(reloaded.area('UEA2020:13100').top, VisitStatus.lived);
+    expect(reloaded.memo('UEA2020:13100'), 'また行きたい');
+    expect(reloaded.status('UEA2020:13100'), VisitStatus.lived);
     await db.close();
   });
 
@@ -116,9 +116,9 @@ void main() {
     await store.load();
     await store.setStatus('PREF:13', VisitStatus.lived);
     await store.setStatus('PREF:13', VisitStatus.alighted);
-    expect(store.area('PREF:13').flags, {VisitStatus.alighted});
+    expect(store.status('PREF:13'), VisitStatus.alighted);
     await store.setStatus('PREF:13', null);
-    expect(store.area('PREF:13').flags, isEmpty);
+    expect(store.status('PREF:13'), isNull);
   });
 
   test('段階をまとめて変えられ、まとめて元に戻せる', () async {
@@ -132,22 +132,22 @@ void main() {
 
     final ids = ['PREF:01', 'PREF:13', 'PREF:27'];
     expect(await store.setStatusMany(ids, VisitStatus.stayed), 2);
-    expect(store.area('PREF:01').flags, {VisitStatus.stayed});
-    expect(store.area('PREF:13').flags, {VisitStatus.stayed});
-    expect(store.area('PREF:13').memo, 'メモ'); // メモは残る
+    expect(store.status('PREF:01'), VisitStatus.stayed);
+    expect(store.status('PREF:13'), VisitStatus.stayed);
+    expect(store.memo('PREF:13'), 'メモ'); // メモは残る
 
     // DB にも保存されている
     final reloaded = RecordsStore(db);
     await reloaded.load();
-    expect(reloaded.area('PREF:01').flags, {VisitStatus.stayed});
+    expect(reloaded.status('PREF:01'), VisitStatus.stayed);
 
     await store.undo();
-    expect(store.area('PREF:01').flags, isEmpty);
-    expect(store.area('PREF:13').flags, {VisitStatus.lived});
-    expect(store.area('PREF:27').flags, {VisitStatus.stayed});
+    expect(store.status('PREF:01'), isNull);
+    expect(store.status('PREF:13'), VisitStatus.lived);
+    expect(store.status('PREF:27'), VisitStatus.stayed);
 
     expect(await store.setStatusMany(ids, null), 2);
-    expect(store.area('PREF:27').flags, isEmpty);
+    expect(store.status('PREF:27'), isNull);
   });
 
   test('複数の段階が付いた古い記録は、読み込むと一番上だけになる', () async {
@@ -167,14 +167,14 @@ void main() {
       ),
       _check,
     );
-    expect(r.areas, 1);
-    expect(store.area('UEA2020:13100').flags, {VisitStatus.stayed});
-    expect(store.area('UEA2020:13100').memo, 'm');
+    expect(r.visits, 1);
+    expect(store.status('UEA2020:13100'), VisitStatus.stayed);
+    expect(store.memo('UEA2020:13100'), 'm');
     expect(store.canUndo, isFalse);
     // DB にも一番上だけが残る
     final reloaded = RecordsStore(db);
     await reloaded.load();
-    expect(reloaded.area('UEA2020:13100').flags, {VisitStatus.stayed});
+    expect(reloaded.status('UEA2020:13100'), VisitStatus.stayed);
   });
 
   group('乗車日', () {
@@ -197,28 +197,29 @@ void main() {
       expect(reloaded.rideDate(b), DateTime(2025, 8, 1));
     });
 
-    test('乗車日のない乗車済みの区間には付け、乗車日がある区間は上書きしない', () async {
+    test('日付付きで記録すると記録が増え、初乗車日は一番古い日付（日付のない記録は消える）', () async {
       await store.setRidden([a], true); // 日付なし
       await store.setRidden([b], true, on: DateTime(2020, 1, 1));
       await store.setRidden([a, b, c], true, on: DateTime(2025, 8, 1));
       expect(store.rideDate(a), DateTime(2025, 8, 1));
+      expect(store.ridesOf(a).length, 1); // 日付なしの記録は中身がなくなったので消えた
       expect(store.rideDate(b), DateTime(2020, 1, 1));
+      expect(store.ridesOf(b).length, 2);
       expect(store.rideDate(c), DateTime(2025, 8, 1));
     });
 
-    test('乗車日を変えたり消したりでき、元に戻せる', () async {
+    test('初乗車日を変えたり消したりでき、元に戻せる', () async {
       await store.setRidden([a], true, on: DateTime(2025, 8, 1));
-      await store.setRideDate([a], DateTime(2024, 5, 5));
+      await store.setFirstRideDate(a, DateTime(2024, 5, 5));
       expect(store.rideDate(a), DateTime(2024, 5, 5));
       await store.undo();
       expect(store.rideDate(a), DateTime(2025, 8, 1));
-      await store.setRideDate([a], null);
+      await store.setFirstRideDate(a, null);
       expect(store.rideDate(a), isNull);
       expect(store.isRidden(a), isTrue);
       // 乗車済みでない区間には付けない
-      await store.setRideDate([c], DateTime(2025, 8, 1));
+      await store.setFirstRideDate(c, DateTime(2025, 8, 1));
       expect(store.isRidden(c), isFalse);
-      expect(store.rideDate(c), isNull);
     });
 
     test('未乗に戻すと乗車日も消え、元に戻すと乗車日も戻る', () async {
@@ -256,10 +257,10 @@ void main() {
     final dst = await _seeded(db2);
     await dst.setStatus('UEA2020:13100', VisitStatus.passed); // 読み込みで消える変更
     final r = await dst.importJson(json, _check);
-    expect((r.areas, r.rides), (3, 3));
+    expect((r.visits, r.rides), (3, 3));
     expect((r.brokenAreas, r.brokenRides), (0, 0));
-    expect(dst.area('UEA2020:11202').top, VisitStatus.walked);
-    expect(dst.area('UEA2020:13100').flags, {VisitStatus.lived});
+    expect(dst.status('UEA2020:11202'), VisitStatus.walked);
+    expect(dst.status('UEA2020:13100'), VisitStatus.lived);
     expect(dst.riddenSegments, {
       'seg_00000000000a',
       'seg_00000000000b',
@@ -351,10 +352,10 @@ void main() {
         ),
         _check,
       );
-      expect((r.areas, r.brokenAreas), (2, 1));
-      expect(store.area('UEA2020:13100').top, VisitStatus.lived);
-      expect(store.area('UEA2025:13100').top, VisitStatus.walked);
-      expect(store.area('UEA2020:99999').flags, isEmpty);
+      expect((r.visits, r.brokenAreas), (2, 1));
+      expect(store.status('UEA2020:13100'), VisitStatus.lived);
+      expect(store.status('UEA2025:13100'), VisitStatus.walked);
+      expect(store.status('UEA2020:99999'), isNull);
     });
 
     test('都道府県の記録は PREF:01〜PREF:47 だけを取り込み、都市圏とは別に持つ', () async {
@@ -370,11 +371,11 @@ void main() {
         ),
         _check,
       );
-      expect((r.areas, r.brokenAreas), (3, 2));
-      expect(store.area('PREF:13').top, VisitStatus.stayed);
-      expect(store.area('PREF:01').top, VisitStatus.passed);
-      expect(store.area('UEA2020:13100').top, VisitStatus.lived);
-      expect(store.area('PREF:48').flags, isEmpty);
+      expect((r.visits, r.brokenAreas), (3, 2));
+      expect(store.status('PREF:13'), VisitStatus.stayed);
+      expect(store.status('PREF:01'), VisitStatus.passed);
+      expect(store.status('UEA2020:13100'), VisitStatus.lived);
+      expect(store.status('PREF:48'), isNull);
     });
   });
 
@@ -382,7 +383,7 @@ void main() {
     final cases = <String, String>{
       'JSON でない': '{"format":',
       '版が数でない': _backup(version: '1'),
-      '新しい版': _backup(version: 2),
+      '新しい版': _backup(version: 3),
       '一覧でない': _backup(rides: {'seg_id': 'seg_00000000000a'}),
       '記録が Map でない': _backup(rides: ['seg_00000000000a']),
       '区間IDの形式': _backup(rides: [_ride('../../etc')]),
@@ -396,8 +397,20 @@ void main() {
           {'area_id': "UEA2020:13100' OR 1=1"},
         ],
       ),
+      // 乗車の記録は1区間に複数ありうるが、地域ごとの記録（版1）とメモは1地域に1つ
       '重複': _backup(
-        rides: [_ride('seg_00000000000a'), _ride('seg_00000000000a')],
+        areas: [
+          {'area_id': 'UEA2020:13100', 'lived': true},
+          {'area_id': 'UEA2020:13100', 'walked': true},
+        ],
+      ),
+      '旅行にない trip_id': _backup(
+        rides: [
+          {
+            'seg_id': 'seg_00000000000a',
+            'trip_id': 'trip_00000000-0000-0000-0000-000000000000',
+          },
+        ],
       ),
       'フラグの型': _backup(
         areas: [
@@ -439,7 +452,7 @@ void main() {
           throwsFormatException,
         );
         expect(store.riddenSegments, {'seg_00000000000a', 'seg_00000000000b'});
-        expect(store.area('UEA2020:01100').memo, '再訪したい');
+        expect(store.memo('UEA2020:01100'), '再訪したい');
         await db.close();
       });
     }

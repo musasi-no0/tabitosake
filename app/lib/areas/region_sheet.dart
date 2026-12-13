@@ -7,10 +7,10 @@ import '../widgets/date_field.dart';
 
 /// 地域（都道府県・都市圏）の詳細と踏破記録の編集。
 ///
-/// 段階のボタンと訪問日の欄は、地図で付ける記録（手早い記録。1地域に1つ）を変える。鉄道・高速道路の
-/// 「乗車済み・走行済み」のスイッチと乗車日・走行日の欄と同じ流れ（記録があれば欄はその記録の日付、
-/// なければ記録するときの日付）。別の日の訪問は訪問の履歴（S-3-4）に足し、いくつでも持てる。地図の色は手早い記録・履歴・都市圏から来る段階のうち一番上で、
-/// 履歴や都市圏の記録より下の段階のボタンは押せない（docs/visit-history-design.md）。
+/// 訪問は1回ごとの記録（S-3-4）で持ち、地図の色（段階）は記録のうち一番上の段階（都道府県は都市圏から
+/// 来る段階も合わせる）。段階のボタンは日付のない地図の記録の段階を変え、その下の欄は「その段階になった日」
+/// （記録がまだなければ記録するときの訪問日）。鉄道・高速道路のスイッチと日付の欄と同じ流れ。
+/// 日付のない記録以外の記録や都市圏から来る段階より下のボタンは押せない（docs/visit-history-design.md）。
 class RegionSheet extends StatefulWidget {
   const RegionSheet({
     super.key,
@@ -86,7 +86,7 @@ class _RegionSheetState extends State<RegionSheet> {
   ].take(3).join('・');
 
   Future<void> _editMemo() async {
-    final controller = TextEditingController(text: _store.area(_id).memo);
+    final controller = TextEditingController(text: _store.memo(_id));
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -113,80 +113,42 @@ class _RegionSheetState extends State<RegionSheet> {
     if (result != null) await _store.setMemo(_id, result);
   }
 
-  /// 訪問の履歴を足す・直す・消す。
-  /// 地図の記録と同じ段階で、地図の記録の訪問日より前（または訪問日が空）の日付を記録するときは、
-  /// 地図の記録の訪問日も書き直すか確かめる（docs/visit-history-design.md）
+  /// 訪問の記録を足す・直す・消す（地図の記録だけ。旅行の記録は旅行の画面で変える）
   Future<void> _editVisit(VisitEntry? visit) async {
     final result = await showDialog<_VisitEdit>(
       context: context,
-      builder: (_) => _VisitDialog(visit: visit, prefecture: _prefecture),
-    );
-    if (result == null || !mounted) return;
-    final rec = _store.area(_id);
-    final d = result.date;
-    var rewrite = false;
-    if (!result.delete &&
-        d != null &&
-        rec.top == result.status &&
-        (rec.date == null || d.isBefore(rec.date!))) {
-      rewrite = await _confirmRewrite(rec, d) ?? false;
-      if (!mounted) return;
-    }
-    await _run(
-      () => _store.runAsOne([
-        () async {
-          if (result.delete) {
-            await _store.deleteVisit(visit!.id);
-          } else if (visit == null) {
-            await _store.addVisit(
-              _id,
-              result.status,
-              date: d,
-              memo: result.memo,
-            );
-          } else {
-            await _store.updateVisit(
-              VisitEntry(
-                id: visit.id,
-                areaId: _id,
-                status: result.status,
-                date: d,
-                memo: result.memo,
-              ),
-            );
-          }
-        },
-        // 前の訪問日があれば履歴に移す（同じ段階が2回あった場合に、前の日付も残すため）
-        if (rewrite) () => _store.rewriteVisitDate(_id, d!),
-      ]),
-      done: rewrite ? '訪問日を${dateLabel(d!)}に書き直しました' : null,
-    );
-  }
-
-  /// 地図の記録の訪問日を書き直すか確かめる。閉じたら null
-  Future<bool?> _confirmRewrite(AreaRecord rec, DateTime d) {
-    final stage = _label(rec.top);
-    final old = rec.date;
-    return showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('訪問日を書き直しますか？'),
-        content: Text(
-          '地図の記録の訪問日（$stageになった日）を${dateLabel(d)}に書き直しますか？'
-          '${old == null ? '' : '\n${dateLabel(old)}の$stageの記録は、訪問の履歴に残します。'}',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('書き直さない'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('書き直す'),
-          ),
-        ],
+      builder: (_) => _VisitDialog(
+        visit: visit,
+        prefecture: _prefecture,
+        // 同じ段階・同じ日の地図の記録をもう1つ作らない（直している記録自身は除く）
+        exists: (s, d) =>
+            !(visit?.status == s && visit?.date == d) &&
+            _store.hasVisitOn(_id, s, d),
       ),
     );
+    if (result == null || !mounted) return;
+    await _run(() async {
+      if (result.delete) {
+        await _store.deleteVisit(visit!.id);
+      } else if (visit == null) {
+        await _store.addVisit(
+          _id,
+          result.status,
+          date: result.date,
+          memo: result.memo,
+        );
+      } else {
+        await _store.updateVisit(
+          VisitEntry(
+            id: visit.id,
+            areaId: _id,
+            status: result.status,
+            date: result.date,
+            memo: result.memo,
+          ),
+        );
+      }
+    });
   }
 
   @override
@@ -196,15 +158,11 @@ class _RegionSheetState extends State<RegionSheet> {
     return ListenableBuilder(
       listenable: _store,
       builder: (context, _) {
-        final rec = _store.area(_id);
         final status = _store.status(_id);
         final floor = _store.floorOf(_id);
-        // 訪問の履歴に、地図の記録（段階と訪問日）も加えて日付の順に並べる
-        final mapEntry = rec.top == null
-            ? null
-            : VisitEntry(id: -1, areaId: _id, status: rec.top!, date: rec.date);
-        final timeline = [?mapEntry, ..._store.visitsOf(_id)]
-          ..sort(VisitEntry.newestFirst);
+        final visits = _store.visitsOf(_id);
+        final reached = _store.reachedVisit(_id);
+        final memo = _store.memo(_id);
         bool belowFloor(VisitStatus? s) =>
             floor.status != null && (s?.index ?? -1) < floor.status!.index;
         return ConstrainedBox(
@@ -227,8 +185,9 @@ class _RegionSheetState extends State<RegionSheet> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    // 選んでいる段階（青地）は地図の色。段階は1つだけで、選んでいる段階をもう一度押すと
-                    // 未踏（下限があれば下限）に戻る。履歴や都市圏の記録より下には下げられないので押せない
+                    // 選んでいる段階（青地）は地図の色。押すと日付のない地図の記録の段階を変え、
+                    // 選んでいる段階をもう一度押すとその記録を消す（未踏か、下限があれば下限に戻る）。
+                    // ほかの記録や都市圏から来る段階より下には下げられないので押せない
                     for (final s in VisitStatus.values)
                       ChoiceChip(
                         label: Text(s.labelFor(prefecture: _prefecture)),
@@ -242,20 +201,23 @@ class _RegionSheetState extends State<RegionSheet> {
                                 () => _store.setStatus(
                                   _id,
                                   status == s ? null : s,
-                                  // 記録がまだなければ、選んでおいた訪問日を付ける
-                                  date: rec.top == null ? _date : null,
+                                  // 記録がまだなければ、選んでおいた訪問日で記録する
+                                  date: visits.isEmpty ? _date : null,
                                 ),
                               ),
                       ),
                   ],
                 ),
-                // 地図で付けた記録があればその訪問日を直し、なければ記録するときの訪問日を選んでおく
-                if (rec.top != null)
+                // 記録があれば「その段階になった日」（元になる記録の日付を直す）、
+                // なければ記録するときの訪問日を選んでおく
+                if (reached != null)
                   DateField(
-                    label: '訪問日',
+                    label: '${_label(reached.status)}になった日',
                     dateName: '訪問日',
-                    value: rec.date,
-                    onChanged: (d) => _run(() => _store.setVisitDate(_id, d)),
+                    value: reached.date,
+                    // 記録から計算して出す日付なので、直すだけ（記録を消すのは下の一覧から）
+                    clearable: false,
+                    onChanged: (d) => _run(() => _store.setReachedDate(_id, d)),
                   )
                 else
                   DateField(
@@ -305,14 +267,14 @@ class _RegionSheetState extends State<RegionSheet> {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.notes),
-                  title: Text(rec.memo.isEmpty ? 'メモなし' : rec.memo),
+                  title: Text(memo.isEmpty ? 'メモなし' : memo),
                   trailing: const Icon(Icons.edit),
                   onTap: _editMemo,
                 ),
                 const Divider(),
                 Row(
                   children: [
-                    Text('訪問の履歴', style: t.titleSmall),
+                    Text('訪問の記録', style: t.titleSmall),
                     const Spacer(),
                     OutlinedButton.icon(
                       onPressed: () => _editVisit(null),
@@ -321,13 +283,13 @@ class _RegionSheetState extends State<RegionSheet> {
                     ),
                   ],
                 ),
-                if (timeline.isEmpty)
+                if (visits.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text('なし', style: t.bodyMedium),
                   ),
-                // 地図の記録も日付の順に並べる（直すのは上の段階のボタンと訪問日の欄で行う）
-                for (final v in timeline)
+                // 地図の記録も旅行の記録も、日付の新しい順に並べる（旅行の記録は旅行の画面で変える）
+                for (final v in visits)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
@@ -338,13 +300,11 @@ class _RegionSheetState extends State<RegionSheet> {
                     title: Text(
                       '${v.date == null ? '日付なし' : dateLabel(v.date!)}'
                       '・${_label(v.status)}'
-                      '${identical(v, mapEntry) ? '（地図の記録）' : ''}',
+                      '${v.isManual ? '' : '（旅行）'}',
                     ),
                     subtitle: v.memo.isEmpty ? null : Text(v.memo),
-                    trailing: identical(v, mapEntry)
-                        ? null
-                        : const Icon(Icons.edit),
-                    onTap: identical(v, mapEntry) ? null : () => _editVisit(v),
+                    trailing: v.isManual ? const Icon(Icons.edit) : null,
+                    onTap: v.isManual ? () => _editVisit(v) : null,
                   ),
               ],
             ),
@@ -367,11 +327,18 @@ class _VisitEdit {
 
 /// 訪問の履歴を足す・直すダイアログ。直すときは消すこともできる
 class _VisitDialog extends StatefulWidget {
-  const _VisitDialog({required this.visit, required this.prefecture});
+  const _VisitDialog({
+    required this.visit,
+    required this.prefecture,
+    required this.exists,
+  });
 
   /// 直す記録（足すときは null）
   final VisitEntry? visit;
   final bool prefecture;
+
+  /// 同じ段階・同じ日の地図の記録がもうあるか
+  final bool Function(VisitStatus s, DateTime d) exists;
 
   @override
   State<_VisitDialog> createState() => _VisitDialogState();
@@ -391,6 +358,12 @@ class _VisitDialogState extends State<_VisitDialog> {
   @override
   Widget build(BuildContext context) {
     final editing = widget.visit != null;
+    final (s, d) = (_status, _date);
+    // 日付のない記録は段階のボタンで付ける記録（地域ごとに1つ）なので、ここでは足さない。
+    // 日付のない記録を直すときだけ、日付なしのまま保存できる
+    final needsDate =
+        d == null && widget.visit?.date != null || !editing && d == null;
+    final duplicate = s != null && d != null && widget.exists(s, d);
     return AlertDialog(
       title: Text(editing ? '訪問の記録を直す' : '訪問の記録を追加'),
       content: SingleChildScrollView(
@@ -404,6 +377,13 @@ class _VisitDialogState extends State<_VisitDialog> {
               value: _date,
               onChanged: (d) => setState(() => _date = d),
             ),
+            if (needsDate)
+              Text('訪問日を選んでください', style: Theme.of(context).textTheme.bodySmall),
+            if (duplicate)
+              Text(
+                'この日のこの段階の記録はもうあります',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -445,13 +425,10 @@ class _VisitDialogState extends State<_VisitDialog> {
           child: const Text('キャンセル'),
         ),
         FilledButton(
-          // 段階を選ぶまでは保存できない
-          onPressed: _status == null
+          // 段階と訪問日を選ぶまでは保存できない
+          onPressed: s == null || needsDate || duplicate
               ? null
-              : () => Navigator.pop(
-                  context,
-                  _VisitEdit(_status!, _date, _memo.text),
-                ),
+              : () => Navigator.pop(context, _VisitEdit(s, d, _memo.text)),
           child: const Text('保存'),
         ),
       ],

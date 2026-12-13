@@ -67,7 +67,7 @@ void main() {
     expect(find.textContaining('栃木県は「宿泊」に戻りました'), findsOneWidget);
   });
 
-  testWidgets('記録がなければ、選んでおいた訪問日を付けて記録し、記録があれば欄でその日付を直す', (tester) async {
+  testWidgets('記録がなければ、選んでおいた訪問日で記録し、記録があれば欄で「その段階になった日」を直す', (tester) async {
     tester.binding.defaultBinaryMessenger.setMockMessageHandler(
       'flutter/assets',
       (m) async => ByteData.sublistView(
@@ -102,18 +102,11 @@ void main() {
     });
     await tester.pump();
     const id = 'UEA2020:09201';
-    expect(store.area(id).top, VisitStatus.lived);
-    expect(store.area(id).date, DateTime(2020, 5, 1));
-    expect(store.visitsOf(id), isEmpty);
-    // 記録ができたので、欄はその記録の訪問日になる
-    expect(find.text('訪問日: 2020年5月1日'), findsOneWidget);
-
-    // 段階を変えても訪問日は残り、欄から直せ、未踏にすると消える
-    await tester.runAsync(() => store.setStatus(id, VisitStatus.stayed));
-    expect(store.area(id).date, DateTime(2020, 5, 1));
-    await tester.runAsync(() => store.setVisitDate(id, DateTime(2021, 1, 2)));
-    expect(store.area(id).date, DateTime(2021, 1, 2));
-    await tester.runAsync(() => store.setStatus(id, null));
-    expect(store.area(id).date, isNull);
+    expect(store.status(id), VisitStatus.lived);
+    expect(store.visitsOf(id).single.date, DateTime(2020, 5, 1));
+    // 記録ができたので、欄は「居住になった日」になる
+    expect(find.text('居住になった日: 2020年5月1日'), findsOneWidget);
+    await tester.runAsync(() => store.setReachedDate(id, DateTime(2021, 1, 2)));
+    expect(store.reachedVisit(id)?.date, DateTime(2021, 1, 2));
   });
 }
