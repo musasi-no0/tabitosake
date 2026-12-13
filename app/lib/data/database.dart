@@ -13,6 +13,9 @@ class AreaVisits extends Table {
   BoolColumn get stayed => boolean().withDefault(const Constant(false))();
   BoolColumn get lived => boolean().withDefault(const Constant(false))();
   TextColumn get memo => text().withDefault(const Constant(''))();
+
+  /// 訪問日（日付だけ）。地図で付けた記録の日付で、分からなければ null（版3で追加）
+  DateTimeColumn get visitedOn => dateTime().nullable()();
   DateTimeColumn get updatedAt => dateTime()();
 
   @override
@@ -31,6 +34,25 @@ class SegmentRides extends Table {
   Set<Column> get primaryKey => {segId};
 }
 
+/// 地域（都道府県・都市圏）の訪問の履歴（S-3-4）。1つの地域にいくつでも持てる。
+/// 地図で段階を選ぶだけの記録（手早い記録）は [AreaVisits] に持ち、こちらは日付や旅行の付いた記録。
+/// 地図の色は、手早い記録と履歴のうち一番上の段階（docs/visit-history-design.md）
+class VisitRecords extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get areaId => text()();
+
+  /// 段階（VisitStatus.key）
+  TextColumn get status => text()();
+
+  /// 訪問日（日付だけ）。覚えていなければ null
+  DateTimeColumn get visitedOn => dateTime().nullable()();
+  TextColumn get memo => text().withDefault(const Constant(''))();
+
+  /// 旅行（旅行記を作るときに使う。今は常に null）
+  IntColumn get tripId => integer().nullable()();
+  DateTimeColumn get updatedAt => dateTime()();
+}
+
 /// 取り込み済みの印など、アプリの状態
 class AppMeta extends Table {
   TextColumn get key => text()();
@@ -40,13 +62,22 @@ class AppMeta extends Table {
   Set<Column> get primaryKey => {key};
 }
 
-@DriftDatabase(tables: [AreaVisits, SegmentRides, AppMeta])
+@DriftDatabase(tables: [AreaVisits, SegmentRides, AppMeta, VisitRecords])
 class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor])
     : super(executor ?? driftDatabase(name: 'tabitosake'));
 
+  /// 1: 最初の版、2: 訪問の履歴（visit_records）を追加、3: 地図で付けた記録に訪問日（area_visits.visited_on）を追加
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 3;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onUpgrade: (m, from, to) async {
+      if (from < 2) await m.createTable(visitRecords);
+      if (from < 3) await m.addColumn(areaVisits, areaVisits.visitedOn);
+    },
+  );
 
   Future<String?> meta(String key) async => (await (select(
     appMeta,

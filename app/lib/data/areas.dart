@@ -93,7 +93,7 @@ LatLngBounds _bbox(List bbox) => LatLngBounds(
 );
 
 /// 都道府県（tools/build_uea.py が書き出す prefectures.json）。
-/// 記録は都市圏とは別に持つ（都市圏の記録から決めない）
+/// 記録は都市圏とは別に持つが、地図の色は中心都市がその都道府県にある都市圏の段階より下にならない
 class PrefectureInfo implements Region {
   PrefectureInfo.fromJson(Map<String, dynamic> j)
     : id = j['area_id'] as String,

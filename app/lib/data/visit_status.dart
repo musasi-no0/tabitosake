@@ -35,6 +35,14 @@ enum VisitStatus {
     }
     return null;
   }
+
+  /// 記録データのキー（[key]）から段階を引く。知らないキーなら null
+  static VisitStatus? fromKey(String key) {
+    for (final s in values) {
+      if (s.key == key) return s;
+    }
+    return null;
+  }
 }
 
 /// MapLibre のスタイルに渡す色文字列（#RRGGBB）

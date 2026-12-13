@@ -74,7 +74,7 @@ class _StatsScreenState extends State<StatsScreen> {
     final store = widget.store;
     final areas = widget.index.areas;
     final prefs = widget.prefectures.prefectures;
-    VisitStatus? top(Region a) => store.area(a.id).top;
+    VisitStatus? top(Region a) => store.status(a.id);
     bool counted(Region a) => (top(a)?.index ?? -1) >= _level.index;
     bool prefCounted(Region a) => (top(a)?.index ?? -1) >= _prefLevel.index;
     final prefN = prefs.where(prefCounted).length;

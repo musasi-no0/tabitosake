@@ -2,70 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/line_graph.dart';
 import '../data/records.dart';
+import '../widgets/date_field.dart';
 
 /// 地図上で区間を強調表示し、その範囲に地図を合わせる処理（MapScreen が渡す）
 typedef HighlightSegments = Future<void> Function(List<LineSegment> segments);
 
 String _km(double v) => '${v.toStringAsFixed(1)} km';
-
-/// 乗車日・走行日の表示（例: 2025年8月1日）
-String rideDateLabel(DateTime d) => '${d.year}年${d.month}月${d.day}日';
-
-/// 乗車日・走行日を選ぶ（今日より後は選べない）。選ばずに閉じたら null
-Future<DateTime?> pickRideDate(
-  BuildContext context,
-  DateTime? initial, {
-  String helpText = '乗車日',
-}) {
-  final today = DateTime.now();
-  return showDatePicker(
-    context: context,
-    initialDate: initial ?? today,
-    firstDate: DateTime(1900),
-    lastDate: today,
-    helpText: helpText,
-  );
-}
-
-/// 乗車日・走行日の欄（なし／日付）。押すと日付を選び、バツで消す
-class RideDateField extends StatelessWidget {
-  const RideDateField({
-    super.key,
-    required this.value,
-    required this.onChanged,
-    this.label = '乗車日',
-    this.dateName = '乗車日',
-  });
-
-  final DateTime? value;
-  final ValueChanged<DateTime?> onChanged;
-  final String label;
-
-  /// 日付の呼び名（乗車日・走行日）。日付を選ぶ画面と消すボタンに出す
-  final String dateName;
-
-  @override
-  Widget build(BuildContext context) {
-    final v = value;
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      leading: const Icon(Icons.event),
-      title: Text('$label: ${v == null ? 'なし' : rideDateLabel(v)}'),
-      onTap: () async {
-        final d = await pickRideDate(context, v, helpText: dateName);
-        if (d != null) onChanged(d);
-      },
-      trailing: v == null
-          ? const Icon(Icons.edit_calendar)
-          : IconButton(
-              tooltip: '$dateNameを消す',
-              icon: const Icon(Icons.close),
-              onPressed: () => onChanged(null),
-            ),
-    );
-  }
-}
 
 /// 範囲の表示名（「A ～ B」、支線があれば添える）
 String _runLabel(LineRun run, LineRoute route) {
@@ -226,7 +168,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
                       Text(_km(run.km), style: t.bodySmall),
                     ],
                   ),
-                  RideDateField(
+                  DateField(
                     label: net.date,
                     dateName: net.date,
                     value: _runDate,
@@ -296,14 +238,14 @@ class _SegmentSheetState extends State<SegmentSheet> {
                 ),
                 // 日付の欄は常に出す。乗車済みなら区間の乗車日を変え、未乗なら乗車済みにするときに付ける
                 if (ridden.contains(segment.id))
-                  RideDateField(
+                  DateField(
                     label: net.date,
                     dateName: net.date,
                     value: store.rideDate(segment.id),
                     onChanged: (d) => store.setRideDate([segment.id], d),
                   )
                 else
-                  RideDateField(
+                  DateField(
                     label: '${net.done}にするときの${net.date}',
                     dateName: net.date,
                     value: _segmentDate,
@@ -493,7 +435,7 @@ class _RangeSheetState extends State<RangeSheet> {
                             '（${pathUnridden == 0 ? 'すべて${net.done}' : 'うち${net.undone} ${_km(pathUnridden)}'}）',
                   style: t.bodyMedium,
                 ),
-              RideDateField(
+              DateField(
                 label: '${net.done}にするときの${net.date}',
                 dateName: net.date,
                 value: _date,
