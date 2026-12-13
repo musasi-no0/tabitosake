@@ -475,6 +475,7 @@ class _MapScreenState extends State<MapScreen> {
         index: _areas,
         prefectures: _prefs,
         graph: _rail,
+        expressway: _expressway,
         store: _store,
       ),
     ),
