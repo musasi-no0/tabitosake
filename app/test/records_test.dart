@@ -3,19 +3,29 @@ import 'dart:convert';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabitosake/data/database.dart';
+import 'package:tabitosake/data/line_graph.dart';
 import 'package:tabitosake/data/records.dart';
 import 'package:tabitosake/data/visit_status.dart';
 
 /// テスト用の今のデータ: 区間データは版 v1 → v2、今の区間は a〜d、引き継ぎ表に古い区間 r
-const _data = DataVersions(rail: 'v2', areas: 'UEA2020');
+const _data = DataVersions(rail: 'v2', expressway: 'e1', areas: 'UEA2020');
 final _segments = {
   for (final c in 'abcd'.split('')) 'seg_00000000000$c',
   'seg_00000000000f', // 引き継ぎ表の古い区間
 };
+final _hwSegments = {'hw_00000000000a'};
 const _areaIds = {'UEA2020:01100', 'UEA2020:13100', 'UEA2020:11202'};
 final _check = BackupCheck(
-  railVersions: {'v1', 'v2'},
-  segmentExists: _segments.contains,
+  segments: {
+    Network.rail: SegmentCheck(
+      versions: {'v1', 'v2'},
+      exists: _segments.contains,
+    ),
+    Network.expressway: SegmentCheck(
+      versions: {'e1'},
+      exists: _hwSegments.contains,
+    ),
+  },
   areaVersion: 'UEA2020',
   areaExists: _areaIds.contains,
 );
@@ -288,6 +298,32 @@ void main() {
       );
       expect((r.rides, r.brokenRides), (2, 1));
       expect(store.riddenSegments, {'seg_00000000000a', 'seg_00000000000f'});
+    });
+
+    test('高速道路の区間は高速道路の版で確かめ、鉄道の区間と一緒に取り込む', () async {
+      final r = await store.importJson(
+        _backup(
+          data: {'rail': 'v1', 'expressway': 'e1', 'areas': 'UEA2020'},
+          rides: [
+            _ride('seg_00000000000a'),
+            _ride('hw_00000000000a'),
+            _ride('hw_0000000000ee'), // 高速道路の今の区間にない
+          ],
+        ),
+        _check,
+      );
+      expect((r.rides, r.brokenRides), (2, 1));
+      expect(store.riddenSegments, {'seg_00000000000a', 'hw_00000000000a'});
+    });
+
+    test('高速道路の版がないバックアップ（高速道路を加える前）でも、鉄道の区間は確かめる', () async {
+      final r = await store.importJson(
+        _backup(rides: [_ride('seg_0000000000ee'), _ride('hw_0000000000ee')]),
+        _check,
+      );
+      // 鉄道は版 v1 が履歴にあるので壊れたIDとして除き、高速道路は版が分からないので残す
+      expect((r.rides, r.brokenRides), (1, 1));
+      expect(store.riddenSegments, {'hw_0000000000ee'});
     });
 
     test('版が分からなければ、知らない区間も残す', () async {

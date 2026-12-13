@@ -11,13 +11,22 @@ import 'package:tabitosake/settings/app_settings.dart';
 void main() {
   styleTests();
 
-  test('決めていなければ線を重ねる', () async {
+  test('決めていなければ、鉄道は高速道路モード以外で重ね、高速道路は高速道路モードだけで出す', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     final settings = AppSettings(db);
     await settings.load();
     for (final mode in MapMode.values) {
-      expect(settings.showOverlay(mode, MapOverlay.rail), isTrue);
+      expect(
+        settings.showOverlay(mode, MapOverlay.rail),
+        mode != MapMode.expressway,
+        reason: mode.name,
+      );
+      expect(
+        settings.showOverlay(mode, MapOverlay.expressway),
+        mode == MapMode.expressway,
+        reason: mode.name,
+      );
     }
   });
 
@@ -37,6 +46,16 @@ void main() {
     await reloaded.load();
     expect(reloaded.showOverlay(MapMode.areas, MapOverlay.rail), isFalse);
     expect(reloaded.showOverlay(MapMode.prefectures, MapOverlay.rail), isTrue);
+  });
+
+  test('高速道路をほかのモードに重ねられる', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final settings = AppSettings(db);
+    await settings.load();
+    await settings.setOverlay(MapMode.rail, MapOverlay.expressway, true);
+    expect(settings.showOverlay(MapMode.rail, MapOverlay.expressway), isTrue);
+    expect(settings.showOverlay(MapMode.areas, MapOverlay.expressway), isFalse);
   });
 
   test('鉄道モードの鉄道は消せない', () async {
@@ -62,8 +81,10 @@ Map<String, String?> _visibility(String styleJson) => {
 String _style(Set<MapOverlay> overlays) => MapStyle.build(
   ueaPath: '/uea.pmtiles',
   railPath: '/rail.pmtiles',
+  expresswayPath: '/expressway.pmtiles',
   areasByStatus: {for (final s in VisitStatus.values) s: const []},
   riddenSegments: const {},
+  drivenSegments: const {},
   overlays: overlays,
 );
 
@@ -73,9 +94,15 @@ void styleTests() {
     for (final id in MapStyle.railLayers) {
       expect(hidden[id], 'none', reason: id);
     }
+    for (final id in MapStyle.hwLayers) {
+      expect(hidden[id], 'none', reason: id);
+    }
     final shown = _visibility(_style(const {MapOverlay.rail}));
     for (final id in MapStyle.railLayers) {
       expect(shown[id], isNot('none'), reason: id);
+    }
+    for (final id in MapStyle.hwLayers) {
+      expect(shown[id], 'none', reason: id);
     }
   });
 }

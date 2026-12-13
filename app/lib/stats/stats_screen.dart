@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/areas.dart';
+import '../data/expressway_graph.dart';
 import '../data/rail_graph.dart';
 import '../data/records.dart';
 import '../data/visit_status.dart';
 
-/// 統計（都道府県の踏破率、S-5-1 都市圏の踏破率・段階別、S-5-2 都道府県別、乗りつぶし率）
+/// 統計（都道府県の踏破率、S-5-1 都市圏の踏破率・段階別、S-5-2 都道府県別、乗りつぶし率、高速道路の走破率）
 ///
 /// 都道府県と都市圏は「選んだレベル以上」の数で数える（例: 街歩き以上 = 街歩き・宿泊・居住）。
 /// 通過まで含めると数が大きくなりすぎるため、基準を選べるようにしている。
@@ -15,12 +16,14 @@ class StatsScreen extends StatefulWidget {
     required this.index,
     required this.prefectures,
     required this.graph,
+    required this.expressway,
     required this.store,
   });
 
   final AreaIndex index;
   final PrefectureIndex prefectures;
   final RailGraph graph;
+  final ExpresswayGraph expressway;
   final RecordsStore store;
 
   @override
@@ -179,6 +182,11 @@ class _StatsScreenState extends State<StatsScreen> {
             ),
           section('鉄道'),
           _RailStats(graph: widget.graph, ridden: store.riddenSegments),
+          section('高速道路'),
+          _ExpresswayStats(
+            graph: widget.expressway,
+            driven: store.riddenSegments,
+          ),
         ],
       ),
     );
@@ -323,6 +331,112 @@ class _RailStats extends StatelessWidget {
         ],
       ),
       children: children,
+    );
+  }
+}
+
+/// 高速道路の統計。路線種別ごとの合計と、開くと路線ごとの走行距離・比率
+class _ExpresswayStats extends StatelessWidget {
+  const _ExpresswayStats({required this.graph, required this.driven});
+
+  final ExpresswayGraph graph;
+  final Set<String> driven;
+
+  static String _km(double v) => v.toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    // 全体は区間で数える（複数の路線が同じ区間を持っても1回だけ数える）
+    final segs = graph.segments.values;
+    final allTotal = segs.fold<double>(0, (a, s) => a + s.km);
+    final allDone = segs
+        .where((s) => driven.contains(s.id))
+        .fold<double>(0, (a, s) => a + s.km);
+    final byGroup = <String, List<ExpresswayRoute>>{};
+    for (final r in graph.routes) {
+      byGroup.putIfAbsent(r.group, () => []).add(r);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '走行 ${allDone.toStringAsFixed(0)} / ${allTotal.toStringAsFixed(0)} km'
+          '（${_StatsScreenState._pct(allDone, allTotal)}）',
+          style: t.headlineSmall,
+        ),
+        const SizedBox(height: 8),
+        _StatsScreenState._bar(
+          allTotal == 0 ? 0 : allDone / allTotal,
+          height: 8,
+        ),
+        const SizedBox(height: 8),
+        Text('路線の種別をタップすると路線ごとの内訳を表示します', style: t.bodySmall),
+        for (final group in ExpresswayRoute.roadTypeGroups)
+          if (byGroup[group] case final routes?)
+            _routeGroup(context, group, routes),
+      ],
+    );
+  }
+
+  Widget _routeGroup(
+    BuildContext context,
+    String title,
+    List<ExpresswayRoute> rs,
+  ) {
+    final t = Theme.of(context).textTheme;
+    final routes = [...rs]..sort((a, b) => a.compareTo(b));
+    final d = routes.fold<double>(0, (a, r) => a + r.riddenKm(driven));
+    final tot = routes.fold<double>(0, (a, r) => a + r.km);
+    final complete = routes.where((r) => r.isComplete(driven)).length;
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      title: Text(title),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${_km(d)} / ${_km(tot)} km（${_StatsScreenState._pct(d, tot)}）'
+            '・走破 $complete / ${routes.length} 路線',
+          ),
+          const SizedBox(height: 2),
+          _StatsScreenState._bar(tot == 0 ? 0 : d / tot),
+        ],
+      ),
+      children: [
+        for (final r in routes)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(r.name, overflow: TextOverflow.ellipsis),
+                    ),
+                    if (r.isComplete(driven))
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(Icons.check_circle, size: 16),
+                      ),
+                    Text(
+                      '${_km(r.riddenKm(driven))} / ${_km(r.km)} km'
+                      '（${_StatsScreenState._pct(r.riddenKm(driven), r.km)}）',
+                      style: t.bodySmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                _StatsScreenState._bar(
+                  r.km == 0 ? 0 : r.riddenKm(driven) / r.km,
+                  height: 4,
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

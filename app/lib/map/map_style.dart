@@ -14,6 +14,8 @@ import 'map_mode.dart';
 ///   municipalities-line  … 市町村界（拡大時のみ）
 ///   areas-line           … 都市圏の境界（都市圏・鉄道モード）
 ///   prefs-line           … 都道府県の境界（都道府県モード）
+///   hw-selection         … 選んだ高速道路の路線・区間の強調
+///   hw-*                 … 高速道路（未走行・走行済み）と IC（拡大時のみ）
 ///   rail-selection       … 選んだ路線・区間の強調（線の下に太く敷く）
 ///   rail-*               … 鉄道（未乗・乗車済み・廃線）
 ///   stations             … 駅（拡大時のみ）
@@ -27,8 +29,20 @@ class MapStyle {
   static const railRiddenLayer = 'rail-ridden';
   static const railRiddenColor = '#D62728';
   static const railSelectionLayer = 'rail-selection';
+  static const hwDrivenLayer = 'hw-driven';
 
-  /// 背景地図。都市圏モードは [baseLayer]、鉄道モードは文字や境界が邪魔にならない [baseDimLayer]
+  /// 走行済みの縁取り（山吹色が都市圏の「降車」「通過」の塗りに紛れないよう、濃い縁を下に敷く）
+  static const hwDrivenCasingLayer = 'hw-driven-casing';
+  static const hwSelectionLayer = 'hw-selection';
+  static const hwUndrivenColor = '#2E9E5B'; // 鉄道の未乗（青）と見分けられる緑（高速道路の案内標識の色）
+
+  /// 高速道路の走行済み。鉄道の乗車済み（赤）と重ねても見分けられる山吹色
+  static const hwDrivenColor = '#F8B500';
+
+  /// 選んだ路線・区間の強調（線の下に太く、半透明で敷く）
+  static const selectionColor = '#FF9800';
+
+  /// 背景地図。都市圏モードは [baseLayer]、鉄道・高速道路モードは文字や境界が邪魔にならない [baseDimLayer]
   static const baseLayer = 'gsi-pale';
   static const baseDimLayer = 'gsi-pale-dim';
 
@@ -41,9 +55,22 @@ class MapStyle {
     'stations',
   ];
 
+  /// 高速道路の層（強調・未走行・走行済み・IC）。設定でほかのモードに重ねられる
+  static const hwLayers = [
+    hwSelectionLayer,
+    'hw-undriven',
+    hwDrivenCasingLayer,
+    hwDrivenLayer,
+    'hw-joints',
+  ];
+
+  /// 高速道路モードでタップの当たり判定に使う層
+  static const hwHitLayers = ['hw-undriven', hwDrivenLayer];
+
   /// 重ねる線の種類ごとの層
   static List<String> overlayLayers(MapOverlay overlay) => switch (overlay) {
     MapOverlay.rail => railLayers,
+    MapOverlay.expressway => hwLayers,
   };
 
   /// 鉄道モードでタップの当たり判定に使う層
@@ -94,8 +121,10 @@ class MapStyle {
   static String build({
     required String ueaPath,
     required String railPath,
+    required String expresswayPath,
     required Map<VisitStatus, List<String>> areasByStatus,
     required Set<String> riddenSegments,
+    required Set<String> drivenSegments,
     required Set<MapOverlay> overlays,
   }) {
     final style = {
@@ -117,6 +146,11 @@ class MapStyle {
           'type': 'vector',
           'url': 'pmtiles://file://$railPath',
           'attribution': '鉄道: 国土数値情報（国土交通省）、© OpenStreetMap contributors',
+        },
+        'expressway': {
+          'type': 'vector',
+          'url': 'pmtiles://file://$expresswayPath',
+          'attribution': '高速道路: 国土数値情報（国土交通省）、© OpenStreetMap contributors',
         },
       },
       'layers': [
@@ -224,6 +258,100 @@ class MapStyle {
             ],
           },
         },
+        // 高速道路（鉄道の下に敷く）
+        {
+          'id': hwSelectionLayer,
+          'type': 'line',
+          'source': 'expressway',
+          'source-layer': 'segments',
+          'filter': inFilter('seg_id', const []),
+          'layout': {'line-cap': 'round'},
+          'paint': {
+            'line-color': selectionColor,
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              5,
+              12,
+              14,
+            ],
+            'line-opacity': 0.55,
+          },
+        },
+        {
+          'id': 'hw-undriven',
+          'type': 'line',
+          'source': 'expressway',
+          'source-layer': 'segments',
+          'layout': {'line-cap': 'round', 'line-join': 'round'},
+          'paint': {
+            'line-color': hwUndrivenColor,
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              0.8,
+              12,
+              3,
+            ],
+          },
+        },
+        {
+          'id': hwDrivenCasingLayer,
+          'type': 'line',
+          'source': 'expressway',
+          'source-layer': 'segments',
+          'filter': inFilter('seg_id', drivenSegments),
+          'layout': {'line-cap': 'round', 'line-join': 'round'},
+          'paint': {
+            'line-color': '#5D4037',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              2.4,
+              12,
+              6.5,
+            ],
+          },
+        },
+        {
+          'id': hwDrivenLayer,
+          'type': 'line',
+          'source': 'expressway',
+          'source-layer': 'segments',
+          'filter': inFilter('seg_id', drivenSegments),
+          'layout': {'line-cap': 'round', 'line-join': 'round'},
+          'paint': {
+            'line-color': hwDrivenColor,
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              1.2,
+              12,
+              4,
+            ],
+          },
+        },
+        {
+          'id': 'hw-joints',
+          'type': 'circle',
+          'source': 'expressway',
+          'source-layer': 'joints',
+          'minzoom': 10,
+          'paint': {
+            'circle-radius': 3,
+            'circle-color': '#FFFFFF',
+            'circle-stroke-color': '#1B5E20',
+            'circle-stroke-width': 1,
+          },
+        },
         {
           'id': railSelectionLayer,
           'type': 'line',
@@ -232,7 +360,7 @@ class MapStyle {
           'filter': inFilter('seg_id', const []),
           'layout': {'line-cap': 'round'},
           'paint': {
-            'line-color': '#FF9800',
+            'line-color': selectionColor,
             'line-width': [
               'interpolate',
               ['linear'],

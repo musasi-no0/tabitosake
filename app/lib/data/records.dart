@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 
 import 'areas.dart';
 import 'database.dart';
+import 'expressway_graph.dart';
+import 'line_graph.dart';
 import 'rail_graph.dart';
 import 'visit_status.dart';
 
@@ -22,15 +24,17 @@ class AreaRecord {
       AreaRecord(flags: flags ?? this.flags, memo: memo ?? this.memo);
 }
 
-/// 個人の記録（都市圏の踏破フラグ・メモと、鉄道の乗車区間）。
+/// 個人の記録（都市圏の踏破フラグ・メモと、鉄道の乗車区間・高速道路の走行区間）。
+///
+/// 鉄道と高速道路の区間は同じ表（segment_rides）に持つ。区間IDの頭（seg_・hw_）で分かれるので混ざらない。
 ///
 /// 端末内 DB に保存し、画面にはメモリ上の写しを見せる。変更はすぐ DB に書き込み、
 /// 直前の変更は [undo] で取り消せる（S-3-3）。
 class RecordsStore extends ChangeNotifier {
   RecordsStore(this._db);
 
-  /// 乗車記録の引き継ぎを済ませた区間データの版
-  static const _railVersionKey = 'rail_migrated_version';
+  /// 記録の引き継ぎを済ませた区間データの版（ネットワークごと。鉄道は rail_migrated_version）
+  static String _migratedKey(Network n) => '${n.name}_migrated_version';
 
   final AppDatabase _db;
   final Map<String, AreaRecord> _areas = {};
@@ -135,7 +139,11 @@ class RecordsStore extends ChangeNotifier {
       'format': backupFormat,
       'version': 1,
       'exported_at': DateTime.now().toIso8601String(),
-      'data': {'rail': data.rail, 'areas': data.areas},
+      'data': {
+        'rail': data.rail,
+        'expressway': data.expressway,
+        'areas': data.areas,
+      },
       'areas': [
         for (final r in areas)
           {
@@ -178,7 +186,11 @@ class RecordsStore extends ChangeNotifier {
       throw const FormatException('新しい版のアプリで作られたバックアップです');
     }
     final data = j['data'] is Map ? j['data'] as Map : const {};
-    final railVersion = data['rail'] is String ? data['rail'] as String : null;
+    String? dataVersion(String key) =>
+        data[key] is String ? data[key] as String : null;
+    final backupVersions = {
+      for (final n in Network.values) n: dataVersion(n.name),
+    };
 
     final now = DateTime.now();
     final areas = <AreaVisitsCompanion>[];
@@ -216,7 +228,7 @@ class RecordsStore extends ChangeNotifier {
     }
     for (final e in _entries(j, 'rides')) {
       final id = _id(e, 'seg_id', _segIdPattern, seen);
-      if (!check.isKnownSegment(id, railVersion)) {
+      if (!check.isKnownSegment(id, backupVersions)) {
         brokenRides++;
         continue;
       }
@@ -247,11 +259,11 @@ class RecordsStore extends ChangeNotifier {
     );
   }
 
-  /// 都市圏ID（例: UEA2020:13100）と区間ID（例: seg_0015320f6607）の形式
+  /// 都市圏ID（例: UEA2020:13100）と区間ID（鉄道 seg_0015320f6607、高速道路 hw_000883e5a442）の形式
   static final _areaIdPattern = RegExp(
     r'^[A-Za-z0-9]{1,16}:[A-Za-z0-9]{1,16}$',
   );
-  static final _segIdPattern = RegExp(r'^seg_[0-9a-f]{12}$');
+  static final _segIdPattern = RegExp(r'^(seg|hw)_[0-9a-f]{12}$');
 
   static Iterable<Map<String, dynamic>> _entries(
     Map<String, dynamic> j,
@@ -337,8 +349,9 @@ class RecordsStore extends ChangeNotifier {
   /// そのまま記録が戻るようにするため。引き継ぎは区間データの版ごとに1回だけ行う
   /// （そうしないと、引き継いだ区間を未乗に戻しても次の起動で乗車済みに戻ってしまう）。
   /// [force] はバックアップを読み込んだ直後に使う。乗車済みにした区間の数を返す。
-  Future<int> migrateRetired(RailGraph graph, {bool force = false}) async {
-    if (!force && await _db.meta(_railVersionKey) == graph.version) return 0;
+  Future<int> migrateRetired(LineGraph graph, {bool force = false}) async {
+    final key = _migratedKey(graph.network);
+    if (!force && await _db.meta(key) == graph.version) return 0;
     final cover = <String, double>{};
     for (final id in _ridden) {
       if (graph.segments.containsKey(id)) continue;
@@ -359,7 +372,7 @@ class RecordsStore extends ChangeNotifier {
             SegmentRidesCompanion.insert(segId: id, updatedAt: now),
         ], mode: InsertMode.insertOrReplace),
       );
-      await _db.setMeta(_railVersionKey, graph.version);
+      await _db.setMeta(key, graph.version);
     });
     if (added.isNotEmpty) {
       _ridden.addAll(added);
@@ -494,47 +507,79 @@ class RecordsStore extends ChangeNotifier {
 /// 記録を書き出したときのデータの版
 @immutable
 class DataVersions {
-  const DataVersions({required this.rail, required this.areas});
+  const DataVersions({
+    required this.rail,
+    required this.expressway,
+    required this.areas,
+  });
 
-  DataVersions.of(RailGraph graph, AreaIndex index)
-    : this(rail: graph.version, areas: index.version);
+  DataVersions.of(RailGraph rail, ExpresswayGraph expressway, AreaIndex index)
+    : this(
+        rail: rail.version,
+        expressway: expressway.version,
+        areas: index.version,
+      );
 
   final String rail;
+  final String expressway;
   final String areas;
+}
+
+/// 区間データ1つ分（鉄道・高速道路）の、バックアップの区間IDの確かめ方
+class SegmentCheck {
+  const SegmentCheck({required this.versions, required this.exists});
+
+  SegmentCheck.of(LineGraph graph)
+    : this(
+        versions: graph.versions,
+        exists: (id) =>
+            graph.segments.containsKey(id) || graph.retired.containsKey(id),
+      );
+
+  /// これまでの区間データの版
+  final Set<String> versions;
+
+  /// 今の区間か、引き継ぎ表にある古い区間なら true
+  final bool Function(String segId) exists;
 }
 
 /// バックアップを読み込むときに、ID が今のデータで使えるかを確かめる
 class BackupCheck {
   BackupCheck({
-    required this.railVersions,
-    required this.segmentExists,
+    required this.segments,
     required this.areaVersion,
     required this.areaExists,
   });
 
-  BackupCheck.of(RailGraph graph, AreaIndex index)
+  BackupCheck.of(RailGraph rail, ExpresswayGraph expressway, AreaIndex index)
     : this(
-        railVersions: graph.versions,
-        segmentExists: (id) =>
-            graph.segments.containsKey(id) || graph.retired.containsKey(id),
+        segments: {
+          Network.rail: SegmentCheck.of(rail),
+          Network.expressway: SegmentCheck.of(expressway),
+        },
         areaVersion: index.version,
         areaExists: index.byId.containsKey,
       );
 
-  /// これまでの区間データの版
-  final Set<String> railVersions;
-
-  /// 今の区間か、引き継ぎ表にある古い区間なら true
-  final bool Function(String segId) segmentExists;
+  /// ネットワークごとの区間IDの確かめ方
+  final Map<Network, SegmentCheck> segments;
 
   /// 今の都市圏データの版（area_id の頭に付く）
   final String areaVersion;
   final bool Function(String areaId) areaExists;
 
-  /// 区間IDを取り込んでよいか。書き出したときの版 [backupVersion] が履歴にあるのに、
+  /// 区間IDのネットワーク（頭が hw_ なら高速道路、それ以外は鉄道）
+  static Network networkOf(String segId) =>
+      segId.startsWith('hw_') ? Network.expressway : Network.rail;
+
+  /// 区間IDを取り込んでよいか。書き出したときの版 [backupVersions] が履歴にあるのに、
   /// 今の区間にも引き継ぎ表にもない ID は壊れている。版が分からなければ残す
-  bool isKnownSegment(String segId, String? backupVersion) =>
-      segmentExists(segId) || !railVersions.contains(backupVersion);
+  bool isKnownSegment(String segId, Map<Network, String?> backupVersions) {
+    final n = networkOf(segId);
+    final c = segments[n];
+    if (c == null) return true;
+    return c.exists(segId) || !c.versions.contains(backupVersions[n]);
+  }
 
   /// 地域の ID を取り込んでよいか。
   /// - 都道府県（PREF:01〜PREF:47）は、その範囲にない ID が壊れている

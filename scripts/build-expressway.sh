@@ -35,3 +35,4 @@ scripts/data.sh python -I tools/build_expressway.py
 scripts/data.sh tippecanoe -q --force -o data/build/expressway.pmtiles -n expressway \
   -A "高速道路: 国土数値情報（国土交通省）、© OpenStreetMap contributors" -Z3 -z12 \
   -L segments:data/build/expressway_segments.geojson -L joints:data/build/expressway_joints.geojson
+scripts/sync-assets.sh

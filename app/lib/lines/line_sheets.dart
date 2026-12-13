@@ -1,40 +1,48 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../data/rail_graph.dart';
+import '../data/line_graph.dart';
 import '../data/records.dart';
 
 /// 地図上で区間を強調表示し、その範囲に地図を合わせる処理（MapScreen が渡す）
-typedef HighlightSegments = Future<void> Function(List<RailSegment> segments);
+typedef HighlightSegments = Future<void> Function(List<LineSegment> segments);
 
 String _km(double v) => '${v.toStringAsFixed(1)} km';
 
-/// 乗車日の表示（例: 2025年8月1日）
+/// 乗車日・走行日の表示（例: 2025年8月1日）
 String rideDateLabel(DateTime d) => '${d.year}年${d.month}月${d.day}日';
 
-/// 乗車日を選ぶ（今日より後は選べない）。選ばずに閉じたら null
-Future<DateTime?> pickRideDate(BuildContext context, DateTime? initial) {
+/// 乗車日・走行日を選ぶ（今日より後は選べない）。選ばずに閉じたら null
+Future<DateTime?> pickRideDate(
+  BuildContext context,
+  DateTime? initial, {
+  String helpText = '乗車日',
+}) {
   final today = DateTime.now();
   return showDatePicker(
     context: context,
     initialDate: initial ?? today,
     firstDate: DateTime(1900),
     lastDate: today,
-    helpText: '乗車日',
+    helpText: helpText,
   );
 }
 
-/// 乗車日の欄（なし／日付）。押すと日付を選び、バツで消す
+/// 乗車日・走行日の欄（なし／日付）。押すと日付を選び、バツで消す
 class RideDateField extends StatelessWidget {
   const RideDateField({
     super.key,
     required this.value,
     required this.onChanged,
     this.label = '乗車日',
+    this.dateName = '乗車日',
   });
 
   final DateTime? value;
   final ValueChanged<DateTime?> onChanged;
   final String label;
+
+  /// 日付の呼び名（乗車日・走行日）。日付を選ぶ画面と消すボタンに出す
+  final String dateName;
 
   @override
   Widget build(BuildContext context) {
@@ -45,13 +53,13 @@ class RideDateField extends StatelessWidget {
       leading: const Icon(Icons.event),
       title: Text('$label: ${v == null ? 'なし' : rideDateLabel(v)}'),
       onTap: () async {
-        final d = await pickRideDate(context, v);
+        final d = await pickRideDate(context, v, helpText: dateName);
         if (d != null) onChanged(d);
       },
       trailing: v == null
           ? const Icon(Icons.edit_calendar)
           : IconButton(
-              tooltip: '乗車日を消す',
+              tooltip: '$dateNameを消す',
               icon: const Icon(Icons.close),
               onPressed: () => onChanged(null),
             ),
@@ -60,7 +68,7 @@ class RideDateField extends StatelessWidget {
 }
 
 /// 範囲の表示名（「A ～ B」、支線があれば添える）
-String _runLabel(RailRun run, RailRoute route) {
+String _runLabel(LineRun run, LineRoute route) {
   if (route.isClosed && run.ends.every((e) => e.isEmpty)) return '廃線区間';
   String name(String n) => n.isEmpty ? '（分岐）' : n;
   final e = run.ends;
@@ -70,7 +78,7 @@ String _runLabel(RailRun run, RailRoute route) {
       : main;
 }
 
-/// タップした路線の乗車状況（S-4-2）。
+/// タップした路線の乗車・走行状況（S-4-2）。鉄道と高速道路で共通（言葉は [Network] から取る）。
 /// 路線全体の乗車済み・未乗の範囲を示し、タップした区間だけを切り替えることもできる。
 /// 未乗の区間をタップしたときは、その未乗の範囲だけを強調して、まとめて乗車済みにできる（消し込み用）。
 class SegmentSheet extends StatefulWidget {
@@ -84,13 +92,13 @@ class SegmentSheet extends StatefulWidget {
   });
 
   /// タップした区間
-  final RailSegment segment;
-  final RailGraph graph;
+  final LineSegment segment;
+  final LineGraph graph;
   final RecordsStore store;
   final HighlightSegments highlight;
 
   /// 「この路線で区間を指定」が押されたとき
-  final void Function(RailRoute route) onPickRange;
+  final void Function(LineRoute route) onPickRange;
 
   @override
   State<SegmentSheet> createState() => _SegmentSheetState();
@@ -103,13 +111,17 @@ class _SegmentSheetState extends State<SegmentSheet> {
   /// 「この未乗区間を乗車済みにする」で一緒に付ける乗車日
   DateTime? _runDate;
 
+  /// タップした区間を乗車済みにするとき（スイッチを入れたとき）に一緒に付ける乗車日
+  DateTime? _segmentDate;
+
   /// 直前の操作の結果（押すと未乗区間が消えて表示が変わるので、何が起きたかを出す）
   String? _result;
 
-  RailRoute get _route => widget.segment.route;
+  LineRoute get _route => widget.segment.route;
+  Network get _net => widget.graph.network;
 
   /// タップした区間を含む未乗の範囲（タップした区間が乗車済みなら null）
-  RailRun? _unriddenRun(Set<String> ridden) {
+  LineRun? _unriddenRun(Set<String> ridden) {
     if (ridden.contains(widget.segment.id)) return null;
     final unridden = {
       for (final s in _route.segments)
@@ -136,7 +148,8 @@ class _SegmentSheetState extends State<SegmentSheet> {
     final graph = widget.graph;
     String nodeName(int n) => graph.nodeLabel(n, route);
 
-    Widget runList(String title, List<RailRun> runs) => Column(
+    final net = _net;
+    Widget runList(String title, List<LineRun> runs) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(title, style: t.titleSmall),
@@ -185,16 +198,19 @@ class _SegmentSheetState extends State<SegmentSheet> {
               children: [
                 Text(route.label, style: t.headlineSmall),
                 Text(
-                  '${route.operator}・乗車 ${_km(done)} / ${_km(route.km)}'
+                  '${route.subtitle}・${net.verb} ${_km(done)} / ${_km(route.km)}'
                   '（${route.km == 0 ? '-' : (done * 100 / route.km).toStringAsFixed(1)}%）',
                   style: t.bodyMedium,
                 ),
                 if (run != null && !route.isClosed) ...[
                   const SizedBox(height: 8),
                   SegmentedButton<bool>(
-                    segments: const [
+                    segments: [
                       ButtonSegment(value: false, label: Text('路線全体')),
-                      ButtonSegment(value: true, label: Text('この未乗区間だけ')),
+                      ButtonSegment(
+                        value: true,
+                        label: Text('この${net.undone}区間だけ'),
+                      ),
                     ],
                     selected: {_unriddenOnly},
                     showSelectedIcon: false,
@@ -203,7 +219,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
                 ],
                 if (_unriddenOnly && run != null) ...[
                   const SizedBox(height: 12),
-                  Text('未乗区間', style: t.titleSmall),
+                  Text('${net.undone}区間', style: t.titleSmall),
                   Row(
                     children: [
                       Expanded(child: Text(_runLabel(run, route))),
@@ -211,6 +227,8 @@ class _SegmentSheetState extends State<SegmentSheet> {
                     ],
                   ),
                   RideDateField(
+                    label: net.date,
+                    dateName: net.date,
                     value: _runDate,
                     onChanged: (d) => setState(() => _runDate = d),
                   ),
@@ -225,16 +243,17 @@ class _SegmentSheetState extends State<SegmentSheet> {
                       );
                       if (!mounted) return;
                       setState(
-                        () => _result = '$label（${_km(run.km)}）を乗車済みにしました',
+                        () =>
+                            _result = '$label（${_km(run.km)}）を${net.done}にしました',
                       );
                     },
-                    child: const Text('この未乗区間を乗車済みにする'),
+                    child: Text('この${net.undone}区間を${net.done}にする'),
                   ),
                 ] else ...[
                   const SizedBox(height: 12),
-                  runList('乗車済み', graph.runs(route, ridden)),
+                  runList(net.done, graph.runs(route, ridden)),
                   const SizedBox(height: 8),
-                  runList('未乗', graph.runs(route, unridden)),
+                  runList(net.undone, graph.runs(route, unridden)),
                 ],
                 if (_result case final r?) ...[
                   const SizedBox(height: 8),
@@ -252,33 +271,43 @@ class _SegmentSheetState extends State<SegmentSheet> {
                 ],
                 const Divider(height: 24),
                 Text('タップした区間', style: t.titleSmall),
-                // 「乗車済み」はスイッチの説明なので、スイッチのすぐ左に置く
+                // 「乗車済み」（走行済み）はスイッチの説明なので、スイッチのすぐ左に置く
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
-                    !graph.hasStationNames(segment)
+                    !graph.hasNodeNames(segment)
                         ? '廃線区間・${_km(segment.km)}'
                         : '${nodeName(segment.from)} ― ${nodeName(segment.to)}・${_km(segment.km)}',
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('乗車済み'),
+                      Text(net.done),
                       const SizedBox(width: 8),
                       Switch(
                         value: ridden.contains(segment.id),
                         onChanged: (v) {
                           setState(() => _result = null);
-                          store.setRidden([segment.id], v);
+                          store.setRidden([segment.id], v, on: _segmentDate);
                         },
                       ),
                     ],
                   ),
                 ),
+                // 日付の欄は常に出す。乗車済みなら区間の乗車日を変え、未乗なら乗車済みにするときに付ける
                 if (ridden.contains(segment.id))
                   RideDateField(
+                    label: net.date,
+                    dateName: net.date,
                     value: store.rideDate(segment.id),
                     onChanged: (d) => store.setRideDate([segment.id], d),
+                  )
+                else
+                  RideDateField(
+                    label: '${net.done}にするときの${net.date}',
+                    dateName: net.date,
+                    value: _segmentDate,
+                    onChanged: (d) => setState(() => _segmentDate = d),
                   ),
                 Row(
                   children: [
@@ -310,7 +339,7 @@ class _SegmentSheetState extends State<SegmentSheet> {
   }
 }
 
-/// 駅を2つ指定して、間の区間をまとめて記録する（S-4-3）
+/// 駅（IC）を2つ指定して、間の区間をまとめて記録する（S-4-3）。鉄道と高速道路で共通
 class RangeSheet extends StatefulWidget {
   const RangeSheet({
     super.key,
@@ -320,8 +349,8 @@ class RangeSheet extends StatefulWidget {
     required this.highlight,
   });
 
-  final RailRoute route;
-  final RailGraph graph;
+  final LineRoute route;
+  final LineGraph graph;
   final RecordsStore store;
   final HighlightSegments highlight;
 
@@ -333,7 +362,8 @@ class _RangeSheetState extends State<RangeSheet> {
   late final List<String> _stations = widget.graph.stationsOf(widget.route);
   String? _from;
   String? _to;
-  List<RailSegment> _path = const [];
+  List<LineSegment> _path = const [];
+  Network get _net => widget.graph.network;
 
   /// 乗車済みにするときに一緒に付ける乗車日
   DateTime? _date;
@@ -348,7 +378,8 @@ class _RangeSheetState extends State<RangeSheet> {
   }
 
   /// 区間を乗車済みにする（[ridden] が false なら未乗に戻す）。変わった区間の数と距離を結果に出す
-  Future<void> _apply(List<RailSegment> segs, bool ridden) async {
+  Future<void> _apply(List<LineSegment> segs, bool ridden) async {
+    final net = _net;
     final store = widget.store;
     final changed = segs
         .where(
@@ -364,8 +395,8 @@ class _RangeSheetState extends State<RangeSheet> {
     final km = changed.fold<double>(0, (a, s) => a + s.km);
     setState(
       () => _result = dateOnly
-          ? '${changed.length} 区間に乗車日を付けました'
-          : '${changed.length} 区間（${_km(km)}）を${ridden ? '乗車済みにしました' : '未乗に戻しました'}',
+          ? '${changed.length} 区間に${net.date}を付けました'
+          : '${changed.length} 区間（${_km(km)}）を${ridden ? '${net.done}にしました' : '${net.undone}に戻しました'}',
     );
   }
 
@@ -404,6 +435,7 @@ class _RangeSheetState extends State<RangeSheet> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final store = widget.store;
+    final net = _net;
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
@@ -438,7 +470,7 @@ class _RangeSheetState extends State<RangeSheet> {
             children: [
               Text(widget.route.label, style: t.headlineSmall),
               Text(
-                '${widget.route.operator}・乗車 ${_km(routeRidden)} / ${_km(routeKm)}',
+                '${widget.route.subtitle}・${net.verb} ${_km(routeRidden)} / ${_km(routeKm)}',
                 style: t.bodyMedium,
               ),
               const SizedBox(height: 16),
@@ -447,22 +479,23 @@ class _RangeSheetState extends State<RangeSheet> {
                 runSpacing: 12,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _stationPicker('乗車駅', _from, (v) => _from = v),
+                  _stationPicker(net.fromNode, _from, (v) => _from = v),
                   const Icon(Icons.arrow_forward),
-                  _stationPicker('降車駅', _to, (v) => _to = v),
+                  _stationPicker(net.toNode, _to, (v) => _to = v),
                 ],
               ),
               const SizedBox(height: 12),
               if (_from != null && _to != null)
                 Text(
                   _path.isEmpty
-                      ? '2駅の間の経路が見つかりません'
+                      ? '2つの${net.node}の間の経路が見つかりません'
                       : '${_path.length} 区間・${_km(pathKm)}'
-                            '（${pathUnridden == 0 ? 'すべて乗車済み' : 'うち未乗 ${_km(pathUnridden)}'}）',
+                            '（${pathUnridden == 0 ? 'すべて${net.done}' : 'うち${net.undone} ${_km(pathUnridden)}'}）',
                   style: t.bodyMedium,
                 ),
               RideDateField(
-                label: '乗車済みにするときの乗車日',
+                label: '${net.done}にするときの${net.date}',
+                dateName: net.date,
                 value: _date,
                 onChanged: (d) => setState(() => _date = d),
               ),
@@ -483,31 +516,31 @@ class _RangeSheetState extends State<RangeSheet> {
                             .onPrimary,
                       ),
                       icon: const Icon(Icons.check),
-                      label: const Text('乗車済み'),
+                      label: Text(net.done),
                     ),
                     // この画面で乗車済みにした直後は「元に戻す」を出すので、未乗に戻すは出さない
                     if (_result == null)
                       OutlinedButton(
                         onPressed: () => _apply(_path, false),
-                        child: const Text('未乗に戻す'),
+                        child: Text('${net.undone}に戻す'),
                       ),
                   ] else
                     OutlinedButton(
                       onPressed: _path.isEmpty
                           ? null
                           : () => _apply(_path, true),
-                      child: const Text('乗車済みにする'),
+                      child: Text('${net.done}にする'),
                     ),
                   if (canAddDate)
                     TextButton(
                       onPressed: () => _apply(_path, true),
-                      child: const Text('乗車日だけ付ける'),
+                      child: Text('${net.date}だけ付ける'),
                     ),
                   TextButton(
                     onPressed: canRideAll
                         ? () => _apply(widget.route.segments, true)
                         : null,
-                    child: const Text('全線を乗車済みにする'),
+                    child: Text('全線を${net.done}にする'),
                   ),
                   // 元に戻すは、この画面で操作した直後だけ出す（駅を選び直すと消える）
                   if (store.canUndo && _result != null)
