@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../areas/area_list_screen.dart';
 import '../areas/prefecture_list_screen.dart';
+import '../areas/region_sheet.dart';
 import '../data/areas.dart';
 import '../data/asset_installer.dart';
 import '../data/database.dart';
@@ -77,6 +78,14 @@ class _MapScreenState extends State<MapScreen> {
     _areas = await Perf.measure('AreaIndex.load', AreaIndex.load);
     _prefs = await Perf.measure('PrefectureIndex.load', PrefectureIndex.load);
     await Perf.measure('store.load', _store.load);
+    // 都道府県の段階は、中心都市がその都道府県にある都市圏の段階より下にならない
+    Perf.measureSync(
+      'setAreaParents',
+      () => _store.setAreaParents({
+        for (final a in _areas.areas)
+          a.id: '${PrefectureInfo.idPrefix}:${a.pref}',
+      }),
+    );
     await _settings.load();
     // 区間データの作り直しで区間IDが変わっていたら、記録を今の区間に移す
     final migrated = await Perf.measure(
@@ -428,7 +437,12 @@ class _MapScreenState extends State<MapScreen> {
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (_) => RegionSheet(region: region, store: _store),
+      builder: (_) => RegionSheet(
+        region: region,
+        store: _store,
+        areas: _areas,
+        prefectures: _prefs,
+      ),
     );
   }
 
@@ -550,7 +564,7 @@ class _MapScreenState extends State<MapScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            '読み込みました（都市圏 ${r.areas} 件、区間 ${r.rides} 件'
+            '読み込みました（都道府県・都市圏 ${r.areas} 件、区間 ${r.rides} 件、訪問の履歴 ${r.visits} 件'
             '${migrated > 0 ? '、新しい区間データに $migrated 区間を引き継ぎ' : ''}）'
             '${broken > 0 ? '\n壊れたIDの記録 $broken 件（都市圏 ${r.brokenAreas}、区間 ${r.brokenRides}）は除きました' : ''}',
           ),
@@ -771,109 +785,6 @@ class _Legend extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 地域（都道府県・都市圏）の詳細と踏破記録の編集
-class RegionSheet extends StatelessWidget {
-  const RegionSheet({super.key, required this.region, required this.store});
-
-  final Region region;
-  final RecordsStore store;
-
-  String get _areaId => region.id;
-  bool get _prefecture => region is PrefectureInfo;
-
-  Future<void> _editMemo(BuildContext context) async {
-    final controller = TextEditingController(text: store.area(_areaId).memo);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('メモ'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 4,
-          decoration: const InputDecoration(hintText: '例: 要再訪'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    if (result != null) await store.setMemo(_areaId, result);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        final rec = store.area(_areaId);
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(region.displayName, style: t.headlineSmall),
-              const SizedBox(height: 4),
-              Text(region.summary, style: t.bodyMedium),
-              if (region.detail case final detail?)
-                Text(detail, style: t.bodySmall),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  // 段階は1つだけ選ぶ。選んでいる段階をもう一度押すと未踏に戻る
-                  for (final s in VisitStatus.values)
-                    ChoiceChip(
-                      label: Text(s.labelFor(prefecture: _prefecture)),
-                      selected: rec.top == s,
-                      selectedColor: s.color.withValues(alpha: 0.35),
-                      onSelected: (_) =>
-                          store.setStatus(_areaId, rec.top == s ? null : s),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text(
-                    '地図の色: ${rec.top?.labelFor(prefecture: _prefecture) ?? VisitStatus.unvisitedLabel}',
-                    style: t.bodySmall,
-                  ),
-                  const Spacer(),
-                  if (store.canUndo)
-                    TextButton.icon(
-                      onPressed: store.undo,
-                      icon: const Icon(Icons.undo),
-                      label: const Text('元に戻す'),
-                    ),
-                ],
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.notes),
-                title: Text(rec.memo.isEmpty ? 'メモなし' : rec.memo),
-                trailing: const Icon(Icons.edit),
-                onTap: () => _editMemo(context),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

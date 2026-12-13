@@ -12,9 +12,9 @@ enum StatusFilter {
   stayed,
   lived;
 
-  /// 地域の記録の一番上の段階（なければ未踏）
+  /// 地域の段階（地図の色。なければ未踏）
   static StatusFilter of(RecordsStore store, String id) {
-    final top = store.area(id).top;
+    final top = store.status(id);
     return top == null ? unvisited : values[top.index + 1];
   }
 

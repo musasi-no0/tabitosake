@@ -61,13 +61,20 @@ mixin RegionSelection<T extends StatefulWidget> on State<T> {
     final (s,) = choice;
     final n = await store.setStatusMany(ids, s);
     if (!mounted) return;
+    // 履歴や都市圏の記録があって、選んだ段階まで下げられなかった地域
+    final blocked = ids.where((id) => store.status(id) != s).length;
     setState(() => selected = null);
     messengerKey.currentState
       ?..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            n == 0 ? '変わった$unitNameはありません' : '$n $unitNameを「${label(s)}」にしました',
+            (n == 0
+                    ? '変わった$unitNameはありません'
+                    : '$n $unitNameを「${label(s)}」にしました') +
+                (blocked == 0
+                    ? ''
+                    : '\n$blocked $unitNameは、訪問の履歴などの記録があるため下げられませんでした'),
           ),
           // 操作ボタンがあっても数秒で消す（残り続けると押し間違えやすい）
           persist: false,
