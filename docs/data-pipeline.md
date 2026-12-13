@@ -100,6 +100,17 @@ podman build -t appdev-data containers/data
      -L segments:data/build/rail_segments.geojson -L stations:data/build/rail_stations.geojson
    ```
 
+6. 高速道路の区間データとタイルを作る（設計は [高速道路の走破](expressway-design.md)）
+   ```bash
+   scripts/build-expressway.sh            # 手元の元データで作り直す（30秒ほど）
+   scripts/build-expressway.sh --fetch    # 国土数値情報 N06 と OSM の日本全体（Geofabrik、約2.6GB）を取り直してから作り直す
+   ```
+   - 元データ: `data/raw/N06-25_GML.zip`（zip のまま読む）、`data/raw/osm/geofabrik/japan-latest.osm.pbf`（通称を付けるためだけに使う。md5 を確かめる）
+   - 検査に通らなければ止まり、出力・履歴を更新しない。結果と前回との差分は `data/build/expressway_report.md`
+   - 手直しは `data/supplement/expressway_overrides.json`、N06 より後の開通は `data/supplement/expressway_new.geojson`
+   - テスト: `scripts/data.sh python -m pytest -q tools/tests`
+   - OSM の取り出しには `osmium-tool`（データ用コンテナに入っている）を使う。Overpass API は混雑で断られることがあるので、全国分は Geofabrik から取る
+
 ## 出力（data/build/）
 
 | ファイル | 内容 |
